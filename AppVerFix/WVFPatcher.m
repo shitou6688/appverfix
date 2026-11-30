@@ -18,15 +18,16 @@
 
 extern char **environ;
 
-// 正确的签名（来自 spawn_private.h）
-//   int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr, uint32_t flags);
-//   int posix_spawnattr_set_persona_uid_np(posix_spawnattr_t *attr, uid_t uid);
-//   int posix_spawnattr_set_persona_gid_np(posix_spawnattr_t *attr, gid_t gid);
-typedef int (*persona_np_fn)(posix_spawnattr_t *, uint32_t);
-typedef int (*persona_id_fn)(posix_spawnattr_t *, uid_t);
+// 真实签名（三参数！之前漏了 persona ID 导致整串调用错位）
+//   int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr,
+//                                      int persona, uint32_t flags);
+//   int posix_spawnattr_set_persona_uid_np(posix_spawnattr_t *attr, int uid);
+//   int posix_spawnattr_set_persona_gid_np(posix_spawnattr_t *attr, int gid);
+typedef int (*persona_np_fn)(posix_spawnattr_t *, int, uint32_t);
+typedef int (*persona_id_fn)(posix_spawnattr_t *, int);
 
-#define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
-#define POSIX_SPAWN_PERSONA_FLAGS_VERIFY   2
+#define WVF_PERSONA_FLAGS_OVERRIDE 1
+#define WVF_PERSONA_ID             99
 
 static NSString *WVFWorkDir(void)
 {
@@ -184,12 +185,12 @@ static NSString *WVFBackupDir(void)
         persona_id_fn setGid    = (persona_id_fn)dlsym(libSystem, "posix_spawnattr_set_persona_gid_np");
 
         if (setPersona && setUid && setGid) {
-            // 关键：flags 必须是 OVERRIDE，否则设置会被忽略
-            int r1 = setPersona(&attr, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+            // 三参数：persona=99, flags=OVERRIDE
+            int r1 = setPersona(&attr, WVF_PERSONA_ID, WVF_PERSONA_FLAGS_OVERRIDE);
             int r2 = setUid(&attr, 0);
             int r3 = setGid(&attr, 0);
             personaOK = (r1 == 0 && r2 == 0 && r3 == 0);
-            NSLog(@"[WVF] persona set: r1=%d r2=%d r3=%d", r1, r2, r3);
+            NSLog(@"[WVF] persona set(99,OVERRIDE): r1=%d r2=%d r3=%d", r1, r2, r3);
         }
     }
 
