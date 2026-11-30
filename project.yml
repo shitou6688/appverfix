@@ -13,6 +13,8 @@ targets:
         excludes:
           - Info.plist
           - entitlements.plist
+      - path: AppVerFix/Assets.xcassets
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.local.appverfix
@@ -26,4 +28,7 @@ targets:
         GENERATE_INFOPLIST_FILE: "NO"
         ENABLE_BITCODE: "NO"
         CLANG_ENABLE_MODULES: "YES"
+        # 关键：让 actool 编译 Assets.xcassets 生成 Assets.car
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: ""
         OTHER_LDFLAGS: "-framework UIKit -framework Foundation -framework Security"
