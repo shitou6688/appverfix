@@ -467,6 +467,16 @@
                 for (NSString *line in [(err ?: @"未知") componentsSeparatedByString:@"\n"]) {
                     if (line.length) [ws log:[NSString stringWithFormat:@"[x] %@", line]];
                 }
+                // 把 helper 的 stderr 也读回来
+                NSString *hl = @"/var/mobile/Documents/AppVerFix/helper.log";
+                NSString *hlog = [NSString stringWithContentsOfFile:hl
+                                                          encoding:NSUTF8StringEncoding
+                                                             error:NULL];
+                if (hlog.length) {
+                    for (NSString *line in [hlog componentsSeparatedByString:@"\n"]) {
+                        if (line.length) [ws log:[NSString stringWithFormat:@"[helper] %@", line]];
+                    }
+                }
                 [ws setResult:[NSString stringWithFormat:@"✗ 写入失败，点看日志"] color:CLR_RED];
             }
         });

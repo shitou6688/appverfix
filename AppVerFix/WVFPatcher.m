@@ -18,7 +18,15 @@
 
 extern char **environ;
 
-typedef int (*posix_spawnattr_persona_fn)(posix_spawnattr_t *, uid_t);
+// 正确的签名（来自 spawn_private.h）
+//   int posix_spawnattr_set_persona_np(posix_spawnattr_t *attr, uint32_t flags);
+//   int posix_spawnattr_set_persona_uid_np(posix_spawnattr_t *attr, uid_t uid);
+//   int posix_spawnattr_set_persona_gid_np(posix_spawnattr_t *attr, gid_t gid);
+typedef int (*persona_np_fn)(posix_spawnattr_t *, uint32_t);
+typedef int (*persona_id_fn)(posix_spawnattr_t *, uid_t);
+
+#define POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE 1
+#define POSIX_SPAWN_PERSONA_FLAGS_VERIFY   2
 
 static NSString *WVFWorkDir(void)
 {
@@ -155,40 +163,59 @@ static NSString *WVFBackupDir(void)
     }
     cargv[argv.count] = NULL;
 
+    // 把 helper 的 stderr 重定向到文件，便于回读诊断信息
+    NSString *stderrPath = [WVFWorkDir() stringByAppendingPathComponent:@"helper.log"];
+    [[NSFileManager defaultManager] removeItemAtPath:stderrPath error:NULL];
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 2, stderrPath.UTF8String,
+                                     O_WRONLY | O_CREAT | O_APPEND, 0644);
+
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
 
-    // 注意：绝对不能用 POSIX_SPAWN_SETEXEC —— 它会把当前 App 进程
-    // 直接替换成子进程，表现就是"点按钮立刻闪退到桌面"。
+    // 注意：不要用 POSIX_SPAWN_SETEXEC，那会替换掉当前 App 进程。
     // 这里只设置 persona，让子进程以 root 身份运行。
-    uint16_t flags = 0;
-
     void *libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY);
+    BOOL personaOK = NO;
     if (libSystem) {
-        posix_spawnattr_persona_fn setPersona =
-            (posix_spawnattr_persona_fn)dlsym(libSystem, "posix_spawnattr_set_persona_np");
-        posix_spawnattr_persona_fn setUid =
-            (posix_spawnattr_persona_fn)dlsym(libSystem, "posix_spawnattr_set_persona_uid_np");
-        posix_spawnattr_persona_fn setGid =
-            (posix_spawnattr_persona_fn)dlsym(libSystem, "posix_spawnattr_set_persona_gid_np");
+        persona_np_fn setPersona = (persona_np_fn)dlsym(libSystem, "posix_spawnattr_set_persona_np");
+        persona_id_fn setUid    = (persona_id_fn)dlsym(libSystem, "posix_spawnattr_set_persona_uid_np");
+        persona_id_fn setGid    = (persona_id_fn)dlsym(libSystem, "posix_spawnattr_set_persona_gid_np");
+
         if (setPersona && setUid && setGid) {
-            setPersona(&attr, 0);
-            setUid(&attr, 0);
-            setGid(&attr, 0);
+            // 关键：flags 必须是 OVERRIDE，否则设置会被忽略
+            int r1 = setPersona(&attr, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE);
+            int r2 = setUid(&attr, 0);
+            int r3 = setGid(&attr, 0);
+            personaOK = (r1 == 0 && r2 == 0 && r3 == 0);
+            NSLog(@"[WVF] persona set: r1=%d r2=%d r3=%d", r1, r2, r3);
         }
     }
-    posix_spawnattr_setflags(&attr, flags);   // flags 保持 0，不要设 SETEXEC
 
     pid_t pid = 0;
-    int rc = posix_spawn(&pid, cargv[0], NULL, &attr, cargv, environ);
+    int rc = posix_spawn(&pid, cargv[0], &fa, &attr, cargv, environ);
+
     for (NSUInteger i = 0; i < argv.count; i++) free(cargv[i]);
     free(cargv);
     posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
 
-    if (rc != 0) return -rc;
+    if (rc != 0) {
+        NSLog(@"[WVF] posix_spawn failed rc=%d (%s) personaOK=%d",
+              rc, strerror(rc), personaOK);
+        return -rc;
+    }
+
     int status = 0;
     waitpid(pid, &status, 0);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (WIFEXITED(status)) {
+        int code = WEXITSTATUS(status);
+        NSLog(@"[WVF] helper exit=%d", code);
+        return code;
+    }
+    NSLog(@"[WVF] helper killed by signal %d", WTERMSIG(status));
+    return -1;
 }
 
 #pragma mark - 备份

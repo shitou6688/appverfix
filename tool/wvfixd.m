@@ -165,6 +165,21 @@ int main(int argc, char *argv[])
             return 64;
         }
 
-        return safeReplace(argv[1], argv[2]);
+        // 打印自身身份，便于诊断 persona 是否生效
+        fprintf(stderr, "wvfixd running as uid=%d euid=%d\n", getuid(), geteuid());
+
+        int ret = safeReplace(argv[1], argv[2]);
+
+        // 如果失败，尝试先改目标文件权限再重试一次
+        if (ret != 0) {
+            struct stat st;
+            if (stat(argv[2], &st) == 0) {
+                fprintf(stderr, "retry: chmod %s to 0644\n", argv[2]);
+                if (chmod(argv[2], 0644) == 0) {
+                    ret = safeReplace(argv[1], argv[2]);
+                }
+            }
+        }
+        return ret;
     }
 }
