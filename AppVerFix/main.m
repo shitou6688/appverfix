@@ -46,6 +46,12 @@ didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     self.window.backgroundColor = [UIColor colorWithRed:0.96 green:0.97 blue:0.98 alpha:1.0];
 
     self.window.rootViewController = nav;
+
+    // 关键：窗口创建前就发一个极轻量请求。
+    // 系统「允许无线数据」弹窗只在 App 首次发起真实网络请求时出现，
+    // 提前触发可以让它在打开 App 的瞬间弹出，而不是等到点激活卡密。
+    [[WVFLicense shared] warmUpNetwork];
+
     [self.window makeKeyAndVisible];
 
     // 卡密校验：未激活则弹出激活窗
