@@ -46,9 +46,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.3.1</string>
+	<string>1.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.3.1</string>
+	<string>1.4.0</string>
 	<key>MinimumOSVersion</key>
 	<string>14.0</string>
 	<key>NSAppTransportSecurity</key>
@@ -69,5 +69,11 @@
 	</array>
 	<key>UIUserInterfaceStyle</key>
 	<string>Light</string>
+	<key>WVFDeviceAPI</key>
+	<string>https://aa.jm2.top/trollstore-device-api.php</string>
+	<key>WVFLicenseAppID</key>
+	<string>10007</string>
+	<key>WVFLicenseServer</key>
+	<string>https://aa.jm2.top/api.php</string>
 </dict>
 </plist>

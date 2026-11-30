@@ -4,9 +4,12 @@
 
 #import <UIKit/UIKit.h>
 #import "WVFRootViewController.h"
+#import "WVFLicense.h"
+#import "WVFGateViewController.h"
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
+@property (nonatomic, strong) UIViewController *gateVC;
 @end
 
 @implementation AppDelegate
@@ -44,7 +47,57 @@ didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
 
     self.window.rootViewController = nav;
     [self.window makeKeyAndVisible];
+
+    // 卡密校验：未激活则弹出激活窗
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [self checkLicense];
+    });
     return YES;
+}
+
+- (void)checkLicense
+{
+    WVFLicense *lic = [WVFLicense shared];
+
+    if (![lic activated]) {
+        [self showGate:@"请输入卡密激活后使用"];
+        return;
+    }
+
+    // 已激活：后台静默校验一次
+    __weak typeof(self) weakSelf = self;
+    [lic refreshWithCompletion:^(BOOL ok, NSString *msg) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!ok) {
+                [weakSelf showGate:msg ?: @"授权校验失败"];
+            }
+        });
+    }];
+}
+
+- (void)showGate:(NSString *)message
+{
+    if (self.gateVC) return;
+
+    UIViewController *top = self.window.rootViewController;
+    if (!top) return;
+
+    WVFGateViewController *vc = [[WVFGateViewController alloc] init];
+    vc.initialMessage = message;
+    vc.onFinish = ^{
+        // 激活成功：关闭弹窗即可
+    };
+    vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    self.gateVC = vc;
+
+    @try {
+        [top presentViewController:vc animated:YES completion:nil];
+    } @catch (NSException *e) {
+        NSLog(@"[AppVerFix] presentGate 异常: %@", e.reason);
+        self.gateVC = nil;
+    }
 }
 
 @end
