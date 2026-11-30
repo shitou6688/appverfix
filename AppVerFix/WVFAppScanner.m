@@ -10,6 +10,7 @@
 //
 
 #import "WVFAppScanner.h"
+#import "WVFIconLoader.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
@@ -82,6 +83,13 @@
 
                 [result addObject:a];
             }
+        }
+    }
+
+    // 加载真实图标
+    for (WVFAppInfo *a in result) {
+        @autoreleasepool {
+            a.icon = [WVFIconLoader iconForAppPath:a.bundlePath];
         }
     }
 

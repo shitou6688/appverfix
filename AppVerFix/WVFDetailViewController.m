@@ -90,26 +90,32 @@
     CGFloat pad = 12;
     CGFloat gap = 10;
     CGFloat availH = h - top - botInset - 12;
-    CGFloat boxH = (availH - gap * 2) / 3.0;
-    if (boxH < 140) boxH = 140;
-    // 如果三框加起来超出可视区，压缩到刚好放下
-    CGFloat need = boxH * 3 + gap * 2;
-    if (need > availH) {
-        boxH = (availH - gap * 2) / 3.0;
-        if (boxH < 120) boxH = 120;
+
+    // 上框：固定高度（内容固定）
+    CGFloat topH = 232;
+    // 中框（日志）：小一点
+    CGFloat midH = availH * 0.24;
+    if (midH < 100) midH = 100;
+    if (midH > 150) midH = 150;
+    // 下框（教程）：吃掉剩余空间，保证教程完整显示
+    CGFloat botH = availH - topH - midH - gap * 2;
+    if (botH < 150) {
+        // 空间实在不够，优先缩日志
+        midH = MAX(80, availH - topH - 150 - gap * 2);
+        botH = availH - topH - midH - gap * 2;
     }
 
     // ---------- 上框 ----------
-    self.topBox = [[UIView alloc] initWithFrame:CGRectMake(pad, top, w - pad * 2, boxH)];
+    self.topBox = [[UIView alloc] initWithFrame:CGRectMake(pad, top, w - pad * 2, topH)];
     self.topBox.backgroundColor = CLR_CARD;
     self.topBox.layer.cornerRadius = 14;
     [self.view addSubview:self.topBox];
 
-    [self buildTopBox:boxH width:w - pad * 2];
+    [self buildTopBox:topH width:w - pad * 2];
 
     // ---------- 中框 ----------
     self.midBox = [[UIView alloc] initWithFrame:
-                   CGRectMake(pad, top + boxH + gap, w - pad * 2, boxH)];
+                   CGRectMake(pad, top + topH + gap, w - pad * 2, midH)];
     self.midBox.backgroundColor = CLR_CARD;
     self.midBox.layer.cornerRadius = 14;
     [self.view addSubview:self.midBox];
@@ -121,7 +127,7 @@
     [self.midBox addSubview:midTitle];
 
     self.logView = [[UITextView alloc] initWithFrame:
-                    CGRectMake(10, 32, w - pad * 2 - 20, boxH - 42)];
+                    CGRectMake(10, 32, w - pad * 2 - 20, midH - 42)];
     self.logView.editable = NO;
     self.logView.font = [UIFont fontWithName:@"Menlo" size:10.5];
     self.logView.backgroundColor = [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
@@ -132,7 +138,7 @@
 
     // ---------- 下框 ----------
     self.botBox = [[UIView alloc] initWithFrame:
-                   CGRectMake(pad, top + (boxH + gap) * 2, w - pad * 2, boxH)];
+                   CGRectMake(pad, top + topH + midH + gap * 2, w - pad * 2, botH)];
     self.botBox.backgroundColor = CLR_CARD;
     self.botBox.layer.cornerRadius = 14;
     [self.view addSubview:self.botBox];
@@ -144,7 +150,7 @@
     [self.botBox addSubview:botTitle];
 
     self.tutorialView = [[UITextView alloc] initWithFrame:
-                         CGRectMake(10, 32, w - pad * 2 - 20, boxH - 42)];
+                         CGRectMake(10, 32, w - pad * 2 - 20, botH - 42)];
     self.tutorialView.editable = NO;
     self.tutorialView.font = [UIFont systemFontOfSize:11.5];
     self.tutorialView.backgroundColor = [UIColor clearColor];
