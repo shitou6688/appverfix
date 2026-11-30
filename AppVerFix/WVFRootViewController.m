@@ -29,29 +29,29 @@
     [super viewDidLoad];
     self.view.backgroundColor = CLR_BG;
     self.title = @"应用版本修改";
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.automaticallyAdjustsScrollViewInsets = NO;
 
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
 
-    // 不自己加导航栏高度：导航栏 translucent=YES，内容从 safeArea 顶部开始
-    CGFloat topInset = self.view.safeAreaInsets.top;
-    if (topInset < 20) topInset = 20;
-    CGFloat top = topInset;
+    // edgesForExtendedLayout = None 时 (0,0) 已在导航栏下方
+    CGFloat top = 0;
 
     // 顶部说明
-    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(16, top + 6, w - 32, 20)];
+    UILabel *tip = [[UILabel alloc] initWithFrame:CGRectMake(16, top + 10, w - 32, 20)];
     tip.text = @"选择要修改版本的应用";
     tip.font = [UIFont systemFontOfSize:12];
     tip.textColor = CLR_SUB;
     [self.view addSubview:tip];
 
     // 搜索框
-    self.search = [[UISearchBar alloc] initWithFrame:CGRectMake(8, top + 30, w - 16, 44)];
+    self.search = [[UISearchBar alloc] initWithFrame:CGRectMake(8, top + 34, w - 16, 44)];
     self.search.placeholder = @"搜索应用名或 Bundle ID";
     self.search.searchBarStyle = UISearchBarStyleMinimal;
     self.search.delegate = self;
     [self.view addSubview:self.search];
-    top = top + 80;
+    top = top + 84;
 
     // 列表
     self.table = [[UITableView alloc] initWithFrame:CGRectMake(0, top, w, h - top)

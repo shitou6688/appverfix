@@ -62,6 +62,11 @@
     self.title = self.appInfo.displayName;
     self.logs = [NSMutableArray array];
 
+    // 关键：不要让内容延伸到导航栏 / 标签栏下方
+    self.edgesForExtendedLayout = UIRectEdgeNone;
+    self.extendedLayoutIncludesOpaqueBars = NO;
+    self.automaticallyAdjustsScrollViewInsets = NO;
+
     [self buildUI];
     [self loadAnalysis];
 }
@@ -73,15 +78,14 @@
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
 
-    // 用 safeAreaInsets 而不是自己算导航栏高度。
-    // viewDidLoad 时 safeAreaInsets 可能还是 0，所以延迟到布局稳定后再算。
-    CGFloat topInset = self.view.safeAreaInsets.top;
-    CGFloat botInset = self.view.safeAreaInsets.bottom;
-    if (topInset < 20) topInset = 20;
-    if (botInset < 8) botInset = 8;
-
-    // 导航栏 translucent=YES 时，内容区从 safeArea 顶部开始
-    CGFloat top = topInset;
+    // edgesForExtendedLayout = None 时，view 的 (0,0) 已经在导航栏下方，
+    // 所以 top 直接用 0，只预留一点内边距。
+    CGFloat top = 8;
+    CGFloat botInset = 8;
+    if (@available(iOS 11.0, *)) {
+        CGFloat b = self.view.safeAreaInsets.bottom;
+        if (b > 0) botInset = b;
+    }
 
     CGFloat pad = 12;
     CGFloat gap = 10;
@@ -460,9 +464,10 @@
                 ws.restoreBtn.enabled = YES;
                 ws.restoreBtn.alpha = 1.0;
             } else {
-                [ws log:[NSString stringWithFormat:@"[x] 写入失败：%@", err ?: @"未知"]];
-                [ws setResult:[NSString stringWithFormat:@"✗ 写入失败：%@", err ?: @"未知"]
-                        color:CLR_RED];
+                for (NSString *line in [(err ?: @"未知") componentsSeparatedByString:@"\n"]) {
+                    if (line.length) [ws log:[NSString stringWithFormat:@"[x] %@", line]];
+                }
+                [ws setResult:[NSString stringWithFormat:@"✗ 写入失败，点看日志"] color:CLR_RED];
             }
         });
     });

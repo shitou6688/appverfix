@@ -24,6 +24,9 @@
                  newStr:(NSString *)newStr
                   error:(NSString **)err;
 
+/// 诊断：描述文件属主 / 权限 / 可写性
++ (NSString *)describePath:(NSString *)path;
+
 /// 列出备份
 + (NSArray<NSString *> *)backupList;
 

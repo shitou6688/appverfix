@@ -46,7 +46,10 @@ static NSString *WVFBackupDir(void)
 
 + (BOOL)writeData:(NSData *)data toPath:(NSString *)path error:(NSString **)err
 {
-    // ① 就地写
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    NSString *desc = [self describePath:path];
+
+    // ---------- ① 就地写 ----------
     int fd = open(path.UTF8String, O_WRONLY | O_TRUNC);
     if (fd >= 0) {
         const uint8_t *b = data.bytes;
@@ -64,29 +67,81 @@ static NSString *WVFBackupDir(void)
     }
     int e1 = errno;
 
-    // ② 交给 root 助手
+    // ---------- ② 同目录临时文件 + rename ----------
+    NSString *tmp = [dir stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@".wvfix-%u.tmp", arc4random()]];
+    if ([data writeToFile:tmp atomically:NO]) {
+        // 继承原文件权限
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+        if (attrs) {
+            NSNumber *mode = attrs[NSFilePosixPermissions];
+            if (mode) chmod(tmp.UTF8String, (mode_t)mode.unsignedShortValue);
+        }
+        if (rename(tmp.UTF8String, path.UTF8String) == 0) return YES;
+        int e2 = errno;
+        [[NSFileManager defaultManager] removeItemAtPath:tmp error:NULL];
+        if (err) *err = [NSString stringWithFormat:
+                         @"就地写失败 errno=%d；写临时文件成功但 rename 失败 errno=%d\n%@",
+                         e1, e2, desc];
+    } else {
+        if (err) *err = [NSString stringWithFormat:
+                         @"就地写失败 errno=%d(%s)；临时文件也写不进\n%@",
+                         e1, strerror(e1), desc];
+    }
+
+    // ---------- ③ root 助手（写临时文件 + rename，保留原 owner）----------
     NSString *helper = [[NSBundle mainBundle] pathForResource:@"wvfixd" ofType:nil];
     if (helper.length) {
-        NSString *tmp = [[WVFWorkDir() stringByAppendingPathComponent:
-                          [NSString stringWithFormat:@"patch-%u.plist", arc4random()]] copy];
-        if ([data writeToFile:tmp atomically:YES]) {
-            int rc = [self spawnRoot:helper args:@[tmp, path]];
-            [[NSFileManager defaultManager] removeItemAtPath:tmp error:NULL];
+        NSString *srcTmp = [[WVFWorkDir() stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"patch-%u.plist", arc4random()]] copy];
+        if ([data writeToFile:srcTmp atomically:YES]) {
+            int rc = [self spawnRoot:helper args:@[srcTmp, path]];
+            [[NSFileManager defaultManager] removeItemAtPath:srcTmp error:NULL];
             if (rc == 0) return YES;
-            if (err) *err = [NSString stringWithFormat:@"root 助手失败 rc=%d", rc];
+
+            NSString *hint = @"";
+            if (rc == 2) hint = @"（目标文件打不开，可能没有写权限）";
+            else if (rc == 1) hint = @"（源文件打不开）";
+            else if (rc == 3) hint = @"（写入过程失败）";
+
+            if (err) *err = [NSString stringWithFormat:
+                             @"root 助手失败 rc=%d%@\n%@", rc, hint, desc];
             return NO;
         }
     }
 
-    // ③ 原子写兜底
+    // ---------- ④ 原子写兜底 ----------
     NSError *e = nil;
     if ([data writeToFile:path options:NSDataWritingAtomic error:&e]) return YES;
 
     if (err) {
-        *err = [NSString stringWithFormat:@"写失败 errno=%d(%s) / %@",
-                e1, strerror(e1), e.localizedDescription ?: @""];
+        *err = [NSString stringWithFormat:@"全部写入方式失败 errno=%d(%s)\n%@\n原子写: %@",
+                e1, strerror(e1), desc, e.localizedDescription ?: @"-"];
     }
     return NO;
+}
+
+/// 诊断用：描述文件属主/权限/可写性
++ (NSString *)describePath:(NSString *)path
+{
+    NSMutableString *s = [NSMutableString string];
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:NULL];
+    if (attrs) {
+        [s appendFormat:@"文件: owner=%@ group=%@ perm=%o\n",
+         attrs[NSFileOwnerAccountID], attrs[NSFileGroupOwnerAccountID],
+         (unsigned int)[attrs[NSFilePosixPermissions] unsignedShortValue]];
+    } else {
+        [s appendString:@"文件: 读不到属性\n"];
+    }
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    NSDictionary *dattrs = [[NSFileManager defaultManager] attributesOfItemAtPath:dir error:NULL];
+    if (dattrs) {
+        [s appendFormat:@"目录: owner=%@ perm=%o 可写=%@",
+         dattrs[NSFileOwnerAccountID],
+         (unsigned int)[dattrs[NSFilePosixPermissions] unsignedShortValue],
+         [[NSFileManager defaultManager] isWritableFileAtPath:dir] ? @"是" : @"否"];
+    }
+    return s;
 }
 
 + (int)spawnRoot:(NSString *)path args:(NSArray<NSString *> *)args
