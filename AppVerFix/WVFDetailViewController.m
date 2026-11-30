@@ -1,12 +1,20 @@
 //
 //  WVFDetailViewController.m
 //
-//  流程：进入自动备份 → 改字段 → 应用改动 → 重建缓存 → 登录目标 App → 还原
+//  上中下三框布局（与微版助手一致）：
+//    ┌─────────────────────────┐
+//    │ 上框：当前版本 → 目标版本  │  两列输入 + 三个按钮 + 结果条
+//    ├─────────────────────────┤
+//    │ 中框：运行日志            │
+//    ├─────────────────────────┤
+//    │ 下框：使用教程            │
+//    └─────────────────────────┘
 //
 
 #import "WVFDetailViewController.h"
 #import "WVFPatcher.h"
 #import "WVFIconCache.h"
+#import "WVFAnalyzer.h"
 
 #define CLR_BG      [UIColor colorWithRed:0.96 green:0.97 blue:0.98 alpha:1.0]
 #define CLR_CARD    [UIColor whiteColor]
@@ -18,18 +26,32 @@
 #define CLR_ORANGE  [UIColor colorWithRed:0.95 green:0.55 blue:0.13 alpha:1.0]
 #define CLR_GRAY    [UIColor colorWithRed:0.52 green:0.57 blue:0.62 alpha:1.0]
 
-@interface WVFDetailViewController () <UITableViewDataSource, UITableViewDelegate>
-@property (nonatomic, strong) UITableView *table;
-@property (nonatomic, strong) UILabel *statusLabel;
-@property (nonatomic, strong) UIButton *applyBtn;
+@interface WVFDetailViewController ()
+@property (nonatomic, strong) WVFAnalysis *analysis;
+@property (nonatomic, strong) NSString *backupName;
+
+// 上框
+@property (nonatomic, strong) UIView *topBox;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *curLabel;
+@property (nonatomic, strong) UITextField *displayField;
+@property (nonatomic, strong) UITextField *reportField;
+@property (nonatomic, strong) UILabel *displayCaption;
+@property (nonatomic, strong) UILabel *reportCaption;
+@property (nonatomic, strong) UIButton *patchBtn;
 @property (nonatomic, strong) UIButton *rebuildBtn;
 @property (nonatomic, strong) UIButton *restoreBtn;
+@property (nonatomic, strong) UILabel *resultBanner;
 
-@property (nonatomic, strong) NSArray<NSString *> *keys;
-@property (nonatomic, strong) NSDictionary *originals;
-@property (nonatomic, strong) NSMutableDictionary *edits;
-@property (nonatomic, strong) NSString *backupName;
-@property (nonatomic, assign) BOOL applied;
+// 中框
+@property (nonatomic, strong) UIView *midBox;
+@property (nonatomic, strong) UITextView *logView;
+
+// 下框
+@property (nonatomic, strong) UIView *botBox;
+@property (nonatomic, strong) UITextView *tutorialView;
+
+@property (nonatomic, strong) NSMutableArray<NSString *> *logs;
 @end
 
 @implementation WVFDetailViewController
@@ -38,96 +60,183 @@
     [super viewDidLoad];
     self.view.backgroundColor = CLR_BG;
     self.title = self.appInfo.displayName;
-    self.edits = [NSMutableDictionary dictionary];
+    self.logs = [NSMutableArray array];
 
+    [self buildUI];
+    [self loadAnalysis];
+}
+
+#pragma mark - UI
+
+- (void)buildUI
+{
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    if (h < 100) h = [UIScreen mainScreen].bounds.size.height;
+
     CGFloat safeTop = 20;
     CGFloat navH = 44;
     if (@available(iOS 11.0, *)) {
         safeTop = self.view.safeAreaInsets.top;
-        navH = self.navigationController.navigationBar.frame.size.height;
+        if (navH < 1) navH = self.navigationController.navigationBar.frame.size.height;
     }
     CGFloat top = safeTop + navH;
     if (top < 64) top = 64;
 
-    // ---- 底部按钮区（先布局，占住空间）----
-    CGFloat btnH = 44;
-    CGFloat gap = 8;
-    CGFloat bottomPad = 12;
-    CGFloat statusH = 30;
-    CGFloat buttonsH = btnH * 3 + gap * 2 + statusH + bottomPad;
+    CGFloat pad = 12;
+    CGFloat gap = 10;
+    CGFloat availH = h - top - 12;
+    CGFloat boxH = (availH - gap * 2) / 3.0;
+    if (boxH < 150) boxH = 150;
 
-    CGFloat y = top;
+    // ---------- 上框 ----------
+    self.topBox = [[UIView alloc] initWithFrame:CGRectMake(pad, top, w - pad * 2, boxH)];
+    self.topBox.backgroundColor = CLR_CARD;
+    self.topBox.layer.cornerRadius = 14;
+    [self.view addSubview:self.topBox];
 
-    // ---- 头部信息卡 ----
-    CGFloat headH = 88;
-    UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, headH)];
-    head.backgroundColor = CLR_CARD;
-    [self.view addSubview:head];
+    [self buildTopBox:boxH width:w - pad * 2];
 
-    UILabel *bid = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, w - 32, 18)];
-    bid.text = self.appInfo.bundleID;
-    bid.font = [UIFont fontWithName:@"Menlo" size:12];
-    bid.textColor = CLR_TEXT;
-    [head addSubview:bid];
+    // ---------- 中框 ----------
+    self.midBox = [[UIView alloc] initWithFrame:
+                   CGRectMake(pad, top + boxH + gap, w - pad * 2, boxH)];
+    self.midBox.backgroundColor = CLR_CARD;
+    self.midBox.layer.cornerRadius = 14;
+    [self.view addSubview:self.midBox];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 30, w - 32, 16)];
-    NSString *tag = self.appInfo.isSystemApp ? @"系统应用" : @"用户应用";
-    sub.text = [NSString stringWithFormat:@"%@  ·  当前版本 %@",
-                tag, self.appInfo.shortVersion.length ? self.appInfo.shortVersion : @"-"];
-    sub.font = [UIFont systemFontOfSize:11.5];
-    sub.textColor = CLR_SUB;
-    [head addSubview:sub];
+    UILabel *midTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 120, 18)];
+    midTitle.text = @"运行日志";
+    midTitle.font = [UIFont boldSystemFontOfSize:13];
+    midTitle.textColor = CLR_TEXT;
+    [self.midBox addSubview:midTitle];
 
-    UILabel *path = [[UILabel alloc] initWithFrame:CGRectMake(16, 50, w - 32, 30)];
-    path.text = self.appInfo.bundlePath;
-    path.font = [UIFont systemFontOfSize:10];
-    path.textColor = CLR_SUB;
-    path.numberOfLines = 2;
-    [head addSubview:path];
+    self.logView = [[UITextView alloc] initWithFrame:
+                    CGRectMake(10, 32, w - pad * 2 - 20, boxH - 42)];
+    self.logView.editable = NO;
+    self.logView.font = [UIFont fontWithName:@"Menlo" size:10.5];
+    self.logView.backgroundColor = [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+    self.logView.textColor = CLR_SUB;
+    self.logView.layer.cornerRadius = 8;
+    self.logView.textContainerInset = UIEdgeInsetsMake(6, 6, 6, 6);
+    [self.midBox addSubview:self.logView];
 
-    y += headH + 8;
+    // ---------- 下框 ----------
+    self.botBox = [[UIView alloc] initWithFrame:
+                   CGRectMake(pad, top + (boxH + gap) * 2, w - pad * 2, boxH)];
+    self.botBox.backgroundColor = CLR_CARD;
+    self.botBox.layer.cornerRadius = 14;
+    [self.view addSubview:self.botBox];
 
-    // ---- 表格 ----
-    CGFloat tableH = h - y - buttonsH - 4;
-    self.table = [[UITableView alloc] initWithFrame:CGRectMake(0, y, w, tableH)
-                                              style:UITableViewStyleGrouped];
-    self.table.dataSource = self;
-    self.table.delegate = self;
-    self.table.backgroundColor = CLR_BG;
-    self.table.rowHeight = 56;
-    [self.view addSubview:self.table];
+    UILabel *botTitle = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 120, 18)];
+    botTitle.text = @"使用教程";
+    botTitle.font = [UIFont boldSystemFontOfSize:13];
+    botTitle.textColor = CLR_TEXT;
+    [self.botBox addSubview:botTitle];
 
-    // ---- 底部按钮 ----
-    CGFloat by = h - bottomPad - statusH - btnH * 3 - gap * 2;
+    self.tutorialView = [[UITextView alloc] initWithFrame:
+                         CGRectMake(10, 32, w - pad * 2 - 20, boxH - 42)];
+    self.tutorialView.editable = NO;
+    self.tutorialView.font = [UIFont systemFontOfSize:11.5];
+    self.tutorialView.backgroundColor = [UIColor clearColor];
+    self.tutorialView.textColor = CLR_SUB;
+    self.tutorialView.textContainerInset = UIEdgeInsetsMake(4, 4, 4, 4);
+    [self.botBox addSubview:self.tutorialView];
+}
 
-    self.applyBtn = [self makeButton:@"① 应用改动" color:CLR_BLUE action:@selector(onApply)];
-    self.applyBtn.frame = CGRectMake(16, by, w - 32, btnH);
-    [self.view addSubview:self.applyBtn];
-    by += btnH + gap;
+- (void)buildTopBox:(CGFloat)boxH width:(CGFloat)bw
+{
+    CGFloat inner = bw - 28;
+    CGFloat y = 12;
 
-    self.rebuildBtn = [self makeButton:@"② 重建图标缓存" color:CLR_ORANGE action:@selector(onRebuild)];
-    self.rebuildBtn.frame = CGRectMake(16, by, w - 32, btnH);
-    [self.view addSubview:self.rebuildBtn];
-    by += btnH + gap;
+    // 标题 + 当前版本
+    self.titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, y, inner * 0.55, 20)];
+    self.titleLabel.text = self.appInfo.displayName;
+    self.titleLabel.font = [UIFont boldSystemFontOfSize:15];
+    self.titleLabel.textColor = CLR_TEXT;
+    [self.topBox addSubview:self.titleLabel];
 
-    self.restoreBtn = [self makeButton:@"③ 还原到改前版本" color:CLR_GRAY action:@selector(onRestore)];
-    self.restoreBtn.frame = CGRectMake(16, by, w - 32, btnH);
+    self.curLabel = [[UILabel alloc] initWithFrame:CGRectMake(14 + inner * 0.55, y, inner * 0.45, 20)];
+    self.curLabel.textAlignment = NSTextAlignmentRight;
+    self.curLabel.font = [UIFont systemFontOfSize:11];
+    self.curLabel.textColor = CLR_SUB;
+    [self.topBox addSubview:self.curLabel];
+    y += 24;
+
+    // 两列表头
+    self.displayCaption = [[UILabel alloc] initWithFrame:CGRectMake(14, y, (inner - 10) / 2, 16)];
+    self.displayCaption.text = @"显示版本";
+    self.displayCaption.font = [UIFont systemFontOfSize:11];
+    self.displayCaption.textColor = CLR_SUB;
+    [self.topBox addSubview:self.displayCaption];
+
+    self.reportCaption = [[UILabel alloc] initWithFrame:
+                          CGRectMake(14 + (inner - 10) / 2 + 10, y, (inner - 10) / 2, 16)];
+    self.reportCaption.text = @"上报版本（登录看这个）";
+    self.reportCaption.font = [UIFont systemFontOfSize:11];
+    self.reportCaption.textColor = CLR_SUB;
+    [self.topBox addSubview:self.reportCaption];
+    y += 18;
+
+    // 两个输入框
+    CGFloat fw = (inner - 10) / 2;
+    CGFloat fh = 42;
+    self.displayField = [self makeField:@"8.0.99"];
+    self.displayField.frame = CGRectMake(14, y, fw, fh);
+    [self.topBox addSubview:self.displayField];
+
+    self.reportField = [self makeField:@"8.0.99.99"];
+    self.reportField.frame = CGRectMake(14 + fw + 10, y, fw, fh);
+    [self.topBox addSubview:self.reportField];
+    y += fh + 10;
+
+    // 三个按钮
+    CGFloat bwid = (inner - 16) / 3.0;
+    CGFloat bh = 40;
+
+    self.patchBtn = [self makeButton:@"改写版本" color:CLR_GREEN action:@selector(onPatch)];
+    self.patchBtn.frame = CGRectMake(14, y, bwid, bh);
+    [self.topBox addSubview:self.patchBtn];
+
+    self.rebuildBtn = [self makeButton:@"重建缓存" color:CLR_ORANGE action:@selector(onRebuild)];
+    self.rebuildBtn.frame = CGRectMake(14 + bwid + 8, y, bwid, bh);
+    [self.topBox addSubview:self.rebuildBtn];
+
+    self.restoreBtn = [self makeButton:@"还原版本" color:CLR_GRAY action:@selector(onRestore)];
+    self.restoreBtn.frame = CGRectMake(14 + (bwid + 8) * 2, y, bwid, bh);
     self.restoreBtn.enabled = NO;
     self.restoreBtn.alpha = 0.5;
-    [self.view addSubview:self.restoreBtn];
-    by += btnH + 6;
+    [self.topBox addSubview:self.restoreBtn];
+    y += bh + 10;
 
-    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, by, w - 32, statusH)];
-    self.statusLabel.numberOfLines = 2;
-    self.statusLabel.textAlignment = NSTextAlignmentCenter;
-    self.statusLabel.font = [UIFont systemFontOfSize:11.5];
-    self.statusLabel.textColor = CLR_SUB;
-    [self.view addSubview:self.statusLabel];
+    // 结果条
+    CGFloat bannerH = boxH - y - 12;
+    if (bannerH < 28) bannerH = 28;
+    self.resultBanner = [[UILabel alloc] initWithFrame:CGRectMake(14, y, inner, bannerH)];
+    self.resultBanner.numberOfLines = 2;
+    self.resultBanner.textAlignment = NSTextAlignmentCenter;
+    self.resultBanner.font = [UIFont systemFontOfSize:11.5];
+    self.resultBanner.textColor = CLR_SUB;
+    self.resultBanner.backgroundColor = [UIColor colorWithRed:0.97 green:0.98 blue:0.99 alpha:1.0];
+    self.resultBanner.layer.cornerRadius = 8;
+    self.resultBanner.clipsToBounds = YES;
+    self.resultBanner.text = @"等待操作";
+    [self.topBox addSubview:self.resultBanner];
+}
 
-    [self loadInfo];
+- (UITextField *)makeField:(NSString *)ph
+{
+    UITextField *f = [[UITextField alloc] init];
+    f.placeholder = ph;
+    f.textAlignment = NSTextAlignmentCenter;
+    f.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightMedium];
+    f.textColor = CLR_TEXT;
+    f.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    f.autocorrectionType = UITextAutocorrectionTypeNo;
+    f.spellCheckingType = UITextSpellCheckingTypeNo;
+    f.backgroundColor = [UIColor colorWithRed:0.95 green:0.97 blue:0.98 alpha:1.0];
+    f.layer.cornerRadius = 9;
+    f.layer.borderWidth = 1;
+    f.layer.borderColor = [UIColor colorWithRed:0.88 green:0.91 blue:0.93 alpha:1].CGColor;
+    return f;
 }
 
 - (UIButton *)makeButton:(NSString *)title color:(UIColor *)color action:(SEL)sel
@@ -135,180 +244,217 @@
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     [b setTitle:title forState:UIControlStateNormal];
     [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    b.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:13];
     b.backgroundColor = color;
-    b.layer.cornerRadius = 10;
+    b.layer.cornerRadius = 9;
     [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
     return b;
 }
 
-- (void)setStatus:(NSString *)text color:(UIColor *)color
+#pragma mark - 日志 / 结果
+
+- (void)log:(NSString *)line
 {
+    NSLog(@"[AppVerFix] %@", line);
     dispatch_async(dispatch_get_main_queue(), ^{
-        self.statusLabel.textColor = color;
-        self.statusLabel.text = text;
+        [self.logs addObject:line];
+        if (self.logs.count > 200) [self.logs removeObjectAtIndex:0];
+        self.logView.text = [self.logs componentsJoinedByString:@"\n"];
+        NSRange r = NSMakeRange(self.logView.text.length, 0);
+        [self.logView scrollRangeToVisible:r];
     });
 }
 
-#pragma mark - 加载 + 自动备份
-
-- (void)loadInfo
+- (void)setResult:(NSString *)text color:(UIColor *)color
 {
-    WVFAppInfo *a = self.appInfo;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.resultBanner.textColor = color;
+        self.resultBanner.text = text;
+    });
+}
 
-    self.originals = [WVFAppScanner versionKeysAtPath:a.bundlePath];
-    self.keys = [[self.originals allKeys] sortedArrayUsingSelector:@selector(compare:)];
+#pragma mark - 加载分析
 
-    [self.table reloadData];
+- (void)loadAnalysis
+{
+    NSString *path = self.appInfo.bundlePath;
 
-    // 自动备份
+    [self log:[NSString stringWithFormat:@"[i] 应用：%@", self.appInfo.displayName]];
+    [self log:[NSString stringWithFormat:@"[i] BundleID：%@", self.appInfo.bundleID]];
+    [self log:[NSString stringWithFormat:@"[i] 路径：%@", path]];
+
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        WVFAnalysis *a = [WVFAnalyzer analyze:path];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.analysis = a;
+            [self applyAnalysis:a];
+        });
+
+        // 自动备份
         NSString *err = nil;
-        NSString *name = [WVFPatcher backupInfoPlist:a.bundlePath error:&err];
+        NSString *name = [WVFPatcher backupInfoPlist:path error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (name) {
                 self.backupName = name;
-                [self setStatus:[NSString stringWithFormat:@"已自动备份：%@", name] color:CLR_SUB];
+                [self log:[NSString stringWithFormat:@"[+] 已自动备份：%@", name]];
+                [self setResult:@"已备份，可以直接改写" color:CLR_SUB];
             } else {
-                [self setStatus:[NSString stringWithFormat:@"备份失败：%@", err ?: @"未知"] color:CLR_RED];
+                [self log:[NSString stringWithFormat:@"[!] 备份失败：%@", err ?: @"未知"]];
+                [self setResult:@"备份失败，请谨慎操作" color:CLR_RED];
             }
         });
     });
 }
 
-#pragma mark - Table
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
-
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
+- (void)applyAnalysis:(WVFAnalysis *)a
 {
-    return [NSString stringWithFormat:@"检测到 %lu 个版本字段（点击修改）",
-            (unsigned long)self.keys.count];
-}
-
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
-{
-    return @"通常只改 CFBundleShortVersionString 和形如 XxxVersion 的构建号字段。";
-}
-
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
-{
-    return self.keys.count;
-}
-
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
-{
-    static NSString *rid = @"k";
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:rid];
-    if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
-                                     reuseIdentifier:rid];
-        cell.backgroundColor = CLR_CARD;
+    if (!a.canPatch) {
+        [self log:[NSString stringWithFormat:@"[!] %@", a.hint ?: @"无法识别版本字段"]];
+        [self setResult:a.hint ?: @"无法识别版本字段" color:CLR_RED];
+        self.patchBtn.enabled = NO;
+        self.patchBtn.alpha = 0.5;
+        return;
     }
 
-    NSString *k = self.keys[indexPath.row];
-    id orig = self.originals[k];
-    NSString *edited = self.edits[k];
+    // 当前版本
+    self.curLabel.text = [NSString stringWithFormat:@"当前 %@",
+                          a.displayValue.length ? a.displayValue : @"-"];
 
-    cell.textLabel.text = k;
-    cell.textLabel.font = [UIFont systemFontOfSize:12];
-    cell.textLabel.textColor = edited ? CLR_BLUE : CLR_TEXT;
+    // 推荐值：显示版本推到 x.y.99
+    NSString *recDisplay = [WVFAnalyzer recommendFor:a.displayValue];
+    self.displayField.text = recDisplay;
 
-    cell.detailTextLabel.font = [UIFont fontWithName:@"Menlo" size:13];
-    if (edited) {
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@  →  %@", orig, edited];
-        cell.detailTextLabel.textColor = CLR_GREEN;
-    } else {
-        cell.detailTextLabel.text = [orig description];
-        cell.detailTextLabel.textColor = CLR_SUB;
-    }
+    self.displayCaption.text = a.displayKey ?: @"显示版本";
 
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    return cell;
-}
-
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
-{
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-
-    NSString *k = self.keys[indexPath.row];
-    id orig = self.originals[k];
-
-    UIAlertController *ac = [UIAlertController
-        alertControllerWithTitle:k
-                         message:[NSString stringWithFormat:@"当前值：%@\n输入新版本号", orig]
-                  preferredStyle:UIAlertControllerStyleAlert];
-
-    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.text = [orig description];
-        tf.placeholder = @"如 8.0.99";
-        tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
-        tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        tf.font = [UIFont fontWithName:@"Menlo" size:14];
-    }];
-
-    __weak typeof(self) ws = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    if (self.edits[k]) {
-        [ac addAction:[UIAlertAction actionWithTitle:@"撤销修改"
-                                               style:UIAlertActionStyleDestructive
-                                             handler:^(UIAlertAction *x) {
-            [ws.edits removeObjectForKey:k];
-            [ws.table reloadData];
-        }]];
-    }
-    [ac addAction:[UIAlertAction actionWithTitle:@"确定"
-                                           style:UIAlertActionStyleDefault
-                                         handler:^(UIAlertAction *x) {
-        NSString *v = [ac.textFields.firstObject.text
-                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (!v.length) return;
-        if ([v isEqual:[orig description]]) {
-            [ws.edits removeObjectForKey:k];
-        } else {
-            ws.edits[k] = v;
+    if (a.reportKey) {
+        self.reportCaption.text = a.reportKey;
+        NSString *recReport = [WVFAnalyzer recommendFor:a.reportValue];
+        // 上报版本通常四段，末段保持
+        NSArray *cur = [a.reportValue componentsSeparatedByString:@"."];
+        if (cur.count >= 4) {
+            NSMutableArray *p = [cur mutableCopy];
+            p[2] = @"99";
+            recReport = [p componentsJoinedByString:@"."];
         }
-        [ws.table reloadData];
-    }]];
+        self.reportField.text = recReport;
+        self.reportField.hidden = NO;
+        self.reportCaption.hidden = NO;
 
-    [self presentViewController:ac animated:YES completion:nil];
+        [self log:[NSString stringWithFormat:@"[i] 显示版本：%@ = %@", a.displayKey, a.displayValue]];
+        [self log:[NSString stringWithFormat:@"[i] 上报版本：%@ = %@", a.reportKey, a.reportValue]];
+        [self log:[NSString stringWithFormat:@"[i] 建议改为：%@ / %@", recDisplay, recReport]];
+        [self log:@"[i] 两个都会写，登录校验通常看后者"];
+    } else {
+        self.reportField.hidden = YES;
+        self.reportCaption.hidden = YES;
+        // 单列时把显示版本框拉宽
+        CGFloat w = self.topBox.bounds.size.width - 28;
+        self.displayField.frame = CGRectMake(14, self.displayField.frame.origin.y, w, 42);
+        self.displayCaption.text = [NSString stringWithFormat:@"%@（唯一版本字段）", a.displayKey];
+
+        [self log:[NSString stringWithFormat:@"[i] 只找到 %@ = %@", a.displayKey, a.displayValue]];
+        [self log:[NSString stringWithFormat:@"[i] 建议改为：%@", recDisplay]];
+    }
+
+    [self setResult:@"已推荐新版本，可直接点「改写版本」" color:CLR_SUB];
+    [self buildTutorial:a];
 }
 
-#pragma mark - ① 应用改动
-
-- (void)onApply
+- (void)buildTutorial:(WVFAnalysis *)a
 {
-    if (!self.edits.count) {
-        [self setStatus:@"还没有改动，先点上面某个字段修改" color:CLR_ORANGE];
+    BOOL hasReport = (a.reportKey.length > 0);
+    NSString *app = self.appInfo.displayName ?: @"目标应用";
+
+    NSString *t = [NSString stringWithFormat:
+        @"① 点「改写版本」（绿色）\n"
+        @"   会自动写 %@%@\n\n"
+        @"② 点「重建缓存」（橙色）\n"
+        @"   黑屏刷新几秒属正常现象\n\n"
+        @"③ 黑屏结束后，从后台切回 %@\n"
+        @"   确认能否正常打开、登录\n\n"
+        @"④ 确认没问题后，才点「还原版本」（灰色）\n"
+        @"   已完成的登录不受影响，图标也会恢复正常",
+        a.displayKey ?: @"版本字段",
+        hasReport ? [NSString stringWithFormat:@" 和 %@", a.reportKey] : @"",
+        app];
+
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:t];
+    [attr addAttribute:NSFontAttributeName value:[UIFont systemFontOfSize:11.5]
+                 range:NSMakeRange(0, t.length)];
+    [attr addAttribute:NSForegroundColorAttributeName value:CLR_SUB
+                 range:NSMakeRange(0, t.length)];
+
+    // 高亮步骤关键词
+    for (NSString *kw in @[@"「改写版本」", @"「重建缓存」", @"「还原版本」"]) {
+        NSRange r = [t rangeOfString:kw];
+        if (r.location != NSNotFound) {
+            [attr addAttribute:NSForegroundColorAttributeName value:CLR_TEXT range:r];
+            [attr addAttribute:NSFontAttributeName
+                         value:[UIFont boldSystemFontOfSize:11.5] range:r];
+        }
+    }
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.tutorialView.attributedText = attr;
+    });
+}
+
+#pragma mark - ① 改写版本
+
+- (void)onPatch
+{
+    if (!self.analysis || !self.analysis.canPatch) {
+        [self setResult:@"版本字段无法识别，不能改写" color:CLR_RED];
         return;
     }
     if (!self.backupName) {
-        [self setStatus:@"备份还没完成，请稍等" color:CLR_ORANGE];
+        [self setResult:@"备份还没完成，请稍等" color:CLR_ORANGE];
         return;
     }
 
-    self.applyBtn.enabled = NO;
-    [self setStatus:@"正在写入…" color:CLR_SUB];
+    NSString *dv = [self.displayField.text stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *rv = [self.reportField.text stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 
-    WVFAppInfo *a = self.appInfo;
-    NSDictionary *changes = [self.edits copy];
+    if (!dv.length) {
+        [self setResult:@"显示版本不能为空" color:CLR_RED];
+        return;
+    }
 
+    NSMutableDictionary *changes = [NSMutableDictionary dictionary];
+    changes[self.analysis.displayKey] = dv;
+    if (self.analysis.reportKey.length && rv.length) {
+        changes[self.analysis.reportKey] = rv;
+    }
+
+    self.patchBtn.enabled = NO;
+    [self setResult:@"正在写入…" color:CLR_SUB];
+
+    [self log:@"---- 开始改写 ----"];
+
+    NSString *path = self.appInfo.bundlePath;
     __weak typeof(self) ws = self;
+
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         NSString *err = nil;
-        BOOL ok = [WVFPatcher applyInfoChanges:changes toApp:a.bundlePath error:&err];
+        BOOL ok = [WVFPatcher applyInfoChanges:changes toApp:path error:&err];
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            ws.applyBtn.enabled = YES;
+            ws.patchBtn.enabled = YES;
             if (ok) {
-                ws.applied = YES;
+                [ws log:[NSString stringWithFormat:@"[+] 写入成功：%@", changes]];
+                for (NSString *k in changes) {
+                    [ws log:[NSString stringWithFormat:@"    %@ = %@", k, changes[k]]];
+                }
+                [ws setResult:[NSString stringWithFormat:@"✓ 改写完成 → 下一步点「重建缓存」"]
+                        color:CLR_GREEN];
                 ws.restoreBtn.enabled = YES;
                 ws.restoreBtn.alpha = 1.0;
-                [ws setStatus:[NSString stringWithFormat:@"✓ 已写入 %lu 个字段，下一步点「重建图标缓存」",
-                               (unsigned long)changes.count]
-                        color:CLR_GREEN];
             } else {
-                [ws setStatus:[NSString stringWithFormat:@"✗ 写入失败：%@", err ?: @"未知"]
+                [ws log:[NSString stringWithFormat:@"[x] 写入失败：%@", err ?: @"未知"]];
+                [ws setResult:[NSString stringWithFormat:@"✗ 写入失败：%@", err ?: @"未知"]
                         color:CLR_RED];
             }
         });
@@ -320,21 +466,23 @@
 - (void)onRebuild
 {
     self.rebuildBtn.enabled = NO;
-    [self setStatus:@"重建中…" color:CLR_ORANGE];
+    [self setResult:@"正在重建缓存，即将黑屏…" color:CLR_ORANGE];
+    [self log:@"---- 开始重建缓存 ----"];
 
     __weak typeof(self) ws = self;
     [WVFIconCache rebuildWithLog:^(NSString *line) {
-        NSLog(@"[AppVerFix] %@", line);
+        [ws log:line];
     } completion:^(BOOL ok, NSString *msg) {
         ws.rebuildBtn.enabled = YES;
-        [ws setStatus:[NSString stringWithFormat:@"%@ · 黑屏后从后台重新打开 %@",
-                       msg, ws.appInfo.displayName]
-                color:(ok ? CLR_GREEN : CLR_RED)];
         if (ok) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                ws.restoreBtn.enabled = YES;
-                ws.restoreBtn.alpha = 1.0;
-            });
+            [ws setResult:[NSString stringWithFormat:
+                           @"✓ 重建完成 · 黑屏后从后台打开 %@",
+                           ws.appInfo.displayName]
+                    color:CLR_GREEN];
+            ws.restoreBtn.enabled = YES;
+            ws.restoreBtn.alpha = 1.0;
+        } else {
+            [ws setResult:[NSString stringWithFormat:@"✗ %@", msg] color:CLR_RED];
         }
     }];
 }
@@ -344,15 +492,15 @@
 - (void)onRestore
 {
     if (!self.backupName) {
-        [self setStatus:@"没有可用的备份" color:CLR_RED];
+        [self setResult:@"没有可用备份" color:CLR_RED];
         return;
     }
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:@"还原到改前版本"
                          message:[NSString stringWithFormat:
-                                  @"将用备份 %@ 覆盖 Info.plist，之后需要再次重建图标缓存。",
-                                  self.backupName]
+                                  @"将用备份恢复 %@。\n已登录的会话不受影响，但图标要重建缓存才恢复。",
+                                  self.appInfo.displayName]
                   preferredStyle:UIAlertControllerStyleAlert];
 
     __weak typeof(self) ws = self;
@@ -361,22 +509,23 @@
                                            style:UIAlertActionStyleDestructive
                                          handler:^(UIAlertAction *x) {
         ws.restoreBtn.enabled = NO;
-        [ws setStatus:@"正在还原…" color:CLR_SUB];
+        [ws setResult:@"正在还原…" color:CLR_SUB];
+        [ws log:@"---- 开始还原 ----"];
 
-        WVFAppInfo *a = ws.appInfo;
+        NSString *path = ws.appInfo.bundlePath;
+        NSString *bk = ws.backupName;
+
         dispatch_async(dispatch_get_global_queue(0, 0), ^{
             NSString *err = nil;
-            BOOL ok = [WVFPatcher restoreBackup:ws.backupName toApp:a.bundlePath error:&err];
-
+            BOOL ok = [WVFPatcher restoreBackup:bk toApp:path error:&err];
             dispatch_async(dispatch_get_main_queue(), ^{
                 ws.restoreBtn.enabled = YES;
                 if (ok) {
-                    ws.applied = NO;
-                    [ws.edits removeAllObjects];
-                    [ws.table reloadData];
-                    [ws setStatus:@"✓ 已还原，请再点一次「重建图标缓存」" color:CLR_GREEN];
+                    [ws log:@"[+] 已还原到改前版本"];
+                    [ws setResult:@"✓ 已还原 · 请再点一次「重建缓存」" color:CLR_GREEN];
                 } else {
-                    [ws setStatus:[NSString stringWithFormat:@"✗ 还原失败：%@", err ?: @"未知"]
+                    [ws log:[NSString stringWithFormat:@"[x] 还原失败：%@", err ?: @"未知"]];
+                    [ws setResult:[NSString stringWithFormat:@"✗ 还原失败：%@", err ?: @"未知"]
                             color:CLR_RED];
                 }
             });
