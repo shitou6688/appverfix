@@ -1,14 +1,12 @@
 //
 //  WVFDetailViewController.m
 //
-//  展示探测到的版本字段，允许逐项修改，并支持：
-//    · 备份
-//    · 应用改动
-//    · 还原备份
+//  流程：进入自动备份 → 改字段 → 应用改动 → 重建缓存 → 登录目标 App → 还原
 //
 
 #import "WVFDetailViewController.h"
 #import "WVFPatcher.h"
+#import "WVFIconCache.h"
 
 #define CLR_BG      [UIColor colorWithRed:0.96 green:0.97 blue:0.98 alpha:1.0]
 #define CLR_CARD    [UIColor whiteColor]
@@ -18,17 +16,20 @@
 #define CLR_BLUE    [UIColor colorWithRed:0.20 green:0.55 blue:0.90 alpha:1.0]
 #define CLR_RED     [UIColor colorWithRed:0.85 green:0.25 blue:0.25 alpha:1.0]
 #define CLR_ORANGE  [UIColor colorWithRed:0.95 green:0.55 blue:0.13 alpha:1.0]
+#define CLR_GRAY    [UIColor colorWithRed:0.52 green:0.57 blue:0.62 alpha:1.0]
 
 @interface WVFDetailViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *table;
-@property (nonatomic, strong) UILabel *header;
-@property (nonatomic, strong) UILabel *status;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIButton *applyBtn;
+@property (nonatomic, strong) UIButton *rebuildBtn;
+@property (nonatomic, strong) UIButton *restoreBtn;
 
-@property (nonatomic, strong) NSArray<NSString *> *plistKeys;      // 探测到的键名
-@property (nonatomic, strong) NSDictionary *plistValues;           // 键 -> 原始值
-@property (nonatomic, strong) NSMutableDictionary *edits;          // 键 -> 新值（用户改的）
-@property (nonatomic, strong) NSArray<NSString *> *binVersions;    // 二进制里的版本串
-@property (nonatomic, strong) NSString *backupName;                // 本次备份文件名
+@property (nonatomic, strong) NSArray<NSString *> *keys;
+@property (nonatomic, strong) NSDictionary *originals;
+@property (nonatomic, strong) NSMutableDictionary *edits;
+@property (nonatomic, strong) NSString *backupName;
+@property (nonatomic, assign) BOOL applied;
 @end
 
 @implementation WVFDetailViewController
@@ -41,223 +42,348 @@
 
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
+    if (h < 100) h = [UIScreen mainScreen].bounds.size.height;
+    CGFloat safeTop = 20;
+    CGFloat navH = 44;
+    if (@available(iOS 11.0, *)) {
+        safeTop = self.view.safeAreaInsets.top;
+        navH = self.navigationController.navigationBar.frame.size.height;
+    }
+    CGFloat top = safeTop + navH;
+    if (top < 64) top = 64;
 
-    // 头部信息
-    UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, 88, w, 96)];
+    // ---- 底部按钮区（先布局，占住空间）----
+    CGFloat btnH = 44;
+    CGFloat gap = 8;
+    CGFloat bottomPad = 12;
+    CGFloat statusH = 30;
+    CGFloat buttonsH = btnH * 3 + gap * 2 + statusH + bottomPad;
+
+    CGFloat y = top;
+
+    // ---- 头部信息卡 ----
+    CGFloat headH = 88;
+    UIView *head = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, headH)];
     head.backgroundColor = CLR_CARD;
     [self.view addSubview:head];
 
-    self.header = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, w - 32, 76)];
-    self.header.numberOfLines = 0;
-    self.header.font = [UIFont systemFontOfSize:11.5];
-    self.header.textColor = CLR_SUB;
-    [head addSubview:self.header];
+    UILabel *bid = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, w - 32, 18)];
+    bid.text = self.appInfo.bundleID;
+    bid.font = [UIFont fontWithName:@"Menlo" size:12];
+    bid.textColor = CLR_TEXT;
+    [head addSubview:bid];
 
-    // 列表
-    self.table = [[UITableView alloc] initWithFrame:CGRectMake(0, 184, w, h - 184 - 120)
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(16, 30, w - 32, 16)];
+    NSString *tag = self.appInfo.isSystemApp ? @"系统应用" : @"用户应用";
+    sub.text = [NSString stringWithFormat:@"%@  ·  当前版本 %@",
+                tag, self.appInfo.shortVersion.length ? self.appInfo.shortVersion : @"-"];
+    sub.font = [UIFont systemFontOfSize:11.5];
+    sub.textColor = CLR_SUB;
+    [head addSubview:sub];
+
+    UILabel *path = [[UILabel alloc] initWithFrame:CGRectMake(16, 50, w - 32, 30)];
+    path.text = self.appInfo.bundlePath;
+    path.font = [UIFont systemFontOfSize:10];
+    path.textColor = CLR_SUB;
+    path.numberOfLines = 2;
+    [head addSubview:path];
+
+    y += headH + 8;
+
+    // ---- 表格 ----
+    CGFloat tableH = h - y - buttonsH - 4;
+    self.table = [[UITableView alloc] initWithFrame:CGRectMake(0, y, w, tableH)
                                               style:UITableViewStyleGrouped];
     self.table.dataSource = self;
     self.table.delegate = self;
     self.table.backgroundColor = CLR_BG;
+    self.table.rowHeight = 56;
     [self.view addSubview:self.table];
 
-    // 底部状态
-    self.status = [[UILabel alloc] initWithFrame:CGRectMake(16, h - 116, w - 32, 40)];
-    self.status.numberOfLines = 2;
-    self.status.textAlignment = NSTextAlignmentCenter;
-    self.status.font = [UIFont systemFontOfSize:11.5];
-    self.status.textColor = CLR_SUB;
-    self.status.text = @"";
-    [self.view addSubview:self.status];
+    // ---- 底部按钮 ----
+    CGFloat by = h - bottomPad - statusH - btnH * 3 - gap * 2;
 
-    // 应用按钮
-    UIButton *apply = [UIButton buttonWithType:UIButtonTypeCustom];
-    apply.frame = CGRectMake(16, h - 72, w - 32, 44);
-    [apply setTitle:@"应用改动" forState:UIControlStateNormal];
-    [apply setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    apply.titleLabel.font = [UIFont boldSystemFontOfSize:16];
-    apply.backgroundColor = CLR_GREEN;
-    apply.layer.cornerRadius = 10;
-    [apply addTarget:self action:@selector(onApply) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:apply];
+    self.applyBtn = [self makeButton:@"① 应用改动" color:CLR_BLUE action:@selector(onApply)];
+    self.applyBtn.frame = CGRectMake(16, by, w - 32, btnH);
+    [self.view addSubview:self.applyBtn];
+    by += btnH + gap;
 
-    [self reloadInfo];
+    self.rebuildBtn = [self makeButton:@"② 重建图标缓存" color:CLR_ORANGE action:@selector(onRebuild)];
+    self.rebuildBtn.frame = CGRectMake(16, by, w - 32, btnH);
+    [self.view addSubview:self.rebuildBtn];
+    by += btnH + gap;
+
+    self.restoreBtn = [self makeButton:@"③ 还原到改前版本" color:CLR_GRAY action:@selector(onRestore)];
+    self.restoreBtn.frame = CGRectMake(16, by, w - 32, btnH);
+    self.restoreBtn.enabled = NO;
+    self.restoreBtn.alpha = 0.5;
+    [self.view addSubview:self.restoreBtn];
+    by += btnH + 6;
+
+    self.statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, by, w - 32, statusH)];
+    self.statusLabel.numberOfLines = 2;
+    self.statusLabel.textAlignment = NSTextAlignmentCenter;
+    self.statusLabel.font = [UIFont systemFontOfSize:11.5];
+    self.statusLabel.textColor = CLR_SUB;
+    [self.view addSubview:self.statusLabel];
+
+    [self loadInfo];
 }
 
-- (void)reloadInfo
+- (UIButton *)makeButton:(NSString *)title color:(UIColor *)color action:(SEL)sel
+{
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont boldSystemFontOfSize:16];
+    b.backgroundColor = color;
+    b.layer.cornerRadius = 10;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)setStatus:(NSString *)text color:(UIColor *)color
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.statusLabel.textColor = color;
+        self.statusLabel.text = text;
+    });
+}
+
+#pragma mark - 加载 + 自动备份
+
+- (void)loadInfo
 {
     WVFAppInfo *a = self.appInfo;
 
-    self.plistValues = [WVFAppScanner versionKeysAtPath:a.bundlePath];
-    self.plistKeys = [[self.plistValues allKeys] sortedArrayUsingSelector:@selector(compare:)];
-    self.binVersions = [WVFAppScanner versionStringsInBinary:a.bundlePath];
-
-    self.header.text = [NSString stringWithFormat:
-        @"%@\n%@\n路径：%@",
-        a.bundleID,
-        a.isSystemApp ? @"系统应用" : @"用户应用",
-        a.bundlePath];
-
-    // 自动备份一次
-    if (!self.backupName) {
-        NSString *err = nil;
-        self.backupName = [WVFPatcher backupInfoPlist:a.bundlePath error:&err];
-        if (self.backupName) {
-            self.status.textColor = CLR_SUB;
-            self.status.text = [NSString stringWithFormat:@"已自动备份：%@", self.backupName];
-        } else {
-            self.status.textColor = CLR_RED;
-            self.status.text = [NSString stringWithFormat:@"备份失败：%@", err ?: @"未知"];
-        }
-    }
+    self.originals = [WVFAppScanner versionKeysAtPath:a.bundlePath];
+    self.keys = [[self.originals allKeys] sortedArrayUsingSelector:@selector(compare:)];
 
     [self.table reloadData];
+
+    // 自动备份
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+        NSString *err = nil;
+        NSString *name = [WVFPatcher backupInfoPlist:a.bundlePath error:&err];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (name) {
+                self.backupName = name;
+                [self setStatus:[NSString stringWithFormat:@"已自动备份：%@", name] color:CLR_SUB];
+            } else {
+                [self setStatus:[NSString stringWithFormat:@"备份失败：%@", err ?: @"未知"] color:CLR_RED];
+            }
+        });
+    });
 }
 
 #pragma mark - Table
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView
-{
-    return 2;
-}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 1; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section
 {
-    if (section == 0) {
-        return [NSString stringWithFormat:@"Info.plist 版本字段（%lu 个，点击修改）",
-                (unsigned long)self.plistKeys.count];
-    }
-    return [NSString stringWithFormat:@"二进制中的版本串（%lu 个，仅供参考）",
-            (unsigned long)self.binVersions.count];
+    return [NSString stringWithFormat:@"检测到 %lu 个版本字段（点击修改）",
+            (unsigned long)self.keys.count];
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section
 {
-    if (section == 0) {
-        return @"点某项可修改。灰色表示不修改。CFBundleVersion / CFBundleInfoDictionaryVersion 等通常不需要改。";
-    }
-    return @"这些字符串在程序里，改 plist 无效时需要在这里做等长替换。";
+    return @"通常只改 CFBundleShortVersionString 和形如 XxxVersion 的构建号字段。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    if (section == 0) return self.plistKeys.count;
-    return self.binVersions.count;
+    return self.keys.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
 {
-    static NSString *rid = @"d";
+    static NSString *rid = @"k";
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:rid];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                      reuseIdentifier:rid];
         cell.backgroundColor = CLR_CARD;
-        cell.textLabel.font = [UIFont systemFontOfSize:12];
-        cell.detailTextLabel.font = [UIFont fontWithName:@"Menlo" size:13];
     }
 
-    if (indexPath.section == 0) {
-        NSString *k = self.plistKeys[indexPath.row];
-        id orig = self.plistValues[k];
-        NSString *edited = self.edits[k];
+    NSString *k = self.keys[indexPath.row];
+    id orig = self.originals[k];
+    NSString *edited = self.edits[k];
 
-        cell.textLabel.text = k;
-        cell.textLabel.textColor = edited ? CLR_BLUE : CLR_TEXT;
+    cell.textLabel.text = k;
+    cell.textLabel.font = [UIFont systemFontOfSize:12];
+    cell.textLabel.textColor = edited ? CLR_BLUE : CLR_TEXT;
 
-        if (edited) {
-            cell.detailTextLabel.text = [NSString stringWithFormat:@"%@  →  %@", orig, edited];
-            cell.detailTextLabel.textColor = CLR_GREEN;
-        } else {
-            cell.detailTextLabel.text = [orig description];
-            cell.detailTextLabel.textColor = CLR_SUB;
-        }
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.detailTextLabel.font = [UIFont fontWithName:@"Menlo" size:13];
+    if (edited) {
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@  →  %@", orig, edited];
+        cell.detailTextLabel.textColor = CLR_GREEN;
     } else {
-        cell.textLabel.text = @"二进制字符串";
-        cell.textLabel.textColor = CLR_SUB;
-        cell.detailTextLabel.text = self.binVersions[indexPath.row];
-        cell.detailTextLabel.textColor = CLR_TEXT;
-        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.detailTextLabel.text = [orig description];
+        cell.detailTextLabel.textColor = CLR_SUB;
     }
 
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath
 {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section != 0) return;
 
-    NSString *k = self.plistKeys[indexPath.row];
-    id orig = self.plistValues[k];
+    NSString *k = self.keys[indexPath.row];
+    id orig = self.originals[k];
 
     UIAlertController *ac = [UIAlertController
         alertControllerWithTitle:k
-                         message:[NSString stringWithFormat:@"当前值：%@", orig]
+                         message:[NSString stringWithFormat:@"当前值：%@\n输入新版本号", orig]
                   preferredStyle:UIAlertControllerStyleAlert];
 
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.text = [orig description];
-        tf.placeholder = @"新版本号，如 8.0.99";
+        tf.placeholder = @"如 8.0.99";
         tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
         tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.font = [UIFont fontWithName:@"Menlo" size:14];
     }];
 
-    __weak typeof(self) weakSelf = self;
+    __weak typeof(self) ws = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"清除修改"
-                                           style:UIAlertActionStyleDestructive
-                                         handler:^(UIAlertAction *x) {
-        [weakSelf.edits removeObjectForKey:k];
-        [weakSelf.table reloadData];
-    }]];
+    if (self.edits[k]) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"撤销修改"
+                                               style:UIAlertActionStyleDestructive
+                                             handler:^(UIAlertAction *x) {
+            [ws.edits removeObjectForKey:k];
+            [ws.table reloadData];
+        }]];
+    }
     [ac addAction:[UIAlertAction actionWithTitle:@"确定"
                                            style:UIAlertActionStyleDefault
                                          handler:^(UIAlertAction *x) {
         NSString *v = [ac.textFields.firstObject.text
                        stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (!v.length) return;
-        weakSelf.edits[k] = v;
-        [weakSelf.table reloadData];
+        if ([v isEqual:[orig description]]) {
+            [ws.edits removeObjectForKey:k];
+        } else {
+            ws.edits[k] = v;
+        }
+        [ws.table reloadData];
     }]];
 
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-#pragma mark - 应用
+#pragma mark - ① 应用改动
 
 - (void)onApply
 {
     if (!self.edits.count) {
-        self.status.textColor = CLR_ORANGE;
-        self.status.text = @"还没有任何改动，先点上面某个字段修改";
+        [self setStatus:@"还没有改动，先点上面某个字段修改" color:CLR_ORANGE];
+        return;
+    }
+    if (!self.backupName) {
+        [self setStatus:@"备份还没完成，请稍等" color:CLR_ORANGE];
         return;
     }
 
-    self.status.textColor = CLR_SUB;
-    self.status.text = @"正在写入…";
+    self.applyBtn.enabled = NO;
+    [self setStatus:@"正在写入…" color:CLR_SUB];
 
     WVFAppInfo *a = self.appInfo;
     NSDictionary *changes = [self.edits copy];
 
-    __weak typeof(self) weakSelf = self;
+    __weak typeof(self) ws = self;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
         NSString *err = nil;
         BOOL ok = [WVFPatcher applyInfoChanges:changes toApp:a.bundlePath error:&err];
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            ws.applyBtn.enabled = YES;
             if (ok) {
-                weakSelf.status.textColor = CLR_GREEN;
-                weakSelf.status.text = [NSString stringWithFormat:
-                    @"✓ 已写入 %lu 个字段。改完请重建图标缓存或重启目标 App。",
-                    (unsigned long)changes.count];
+                ws.applied = YES;
+                ws.restoreBtn.enabled = YES;
+                ws.restoreBtn.alpha = 1.0;
+                [ws setStatus:[NSString stringWithFormat:@"✓ 已写入 %lu 个字段，下一步点「重建图标缓存」",
+                               (unsigned long)changes.count]
+                        color:CLR_GREEN];
             } else {
-                weakSelf.status.textColor = CLR_RED;
-                weakSelf.status.text = [NSString stringWithFormat:@"✗ 写入失败：%@", err ?: @"未知"];
+                [ws setStatus:[NSString stringWithFormat:@"✗ 写入失败：%@", err ?: @"未知"]
+                        color:CLR_RED];
             }
         });
     });
+}
+
+#pragma mark - ② 重建缓存
+
+- (void)onRebuild
+{
+    self.rebuildBtn.enabled = NO;
+    [self setStatus:@"重建中…" color:CLR_ORANGE];
+
+    __weak typeof(self) ws = self;
+    [WVFIconCache rebuildWithLog:^(NSString *line) {
+        NSLog(@"[AppVerFix] %@", line);
+    } completion:^(BOOL ok, NSString *msg) {
+        ws.rebuildBtn.enabled = YES;
+        [ws setStatus:[NSString stringWithFormat:@"%@ · 黑屏后从后台重新打开 %@",
+                       msg, ws.appInfo.displayName]
+                color:(ok ? CLR_GREEN : CLR_RED)];
+        if (ok) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ws.restoreBtn.enabled = YES;
+                ws.restoreBtn.alpha = 1.0;
+            });
+        }
+    }];
+}
+
+#pragma mark - ③ 还原
+
+- (void)onRestore
+{
+    if (!self.backupName) {
+        [self setStatus:@"没有可用的备份" color:CLR_RED];
+        return;
+    }
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"还原到改前版本"
+                         message:[NSString stringWithFormat:
+                                  @"将用备份 %@ 覆盖 Info.plist，之后需要再次重建图标缓存。",
+                                  self.backupName]
+                  preferredStyle:UIAlertControllerStyleAlert];
+
+    __weak typeof(self) ws = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定还原"
+                                           style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction *x) {
+        ws.restoreBtn.enabled = NO;
+        [ws setStatus:@"正在还原…" color:CLR_SUB];
+
+        WVFAppInfo *a = ws.appInfo;
+        dispatch_async(dispatch_get_global_queue(0, 0), ^{
+            NSString *err = nil;
+            BOOL ok = [WVFPatcher restoreBackup:ws.backupName toApp:a.bundlePath error:&err];
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ws.restoreBtn.enabled = YES;
+                if (ok) {
+                    ws.applied = NO;
+                    [ws.edits removeAllObjects];
+                    [ws.table reloadData];
+                    [ws setStatus:@"✓ 已还原，请再点一次「重建图标缓存」" color:CLR_GREEN];
+                } else {
+                    [ws setStatus:[NSString stringWithFormat:@"✗ 还原失败：%@", err ?: @"未知"]
+                            color:CLR_RED];
+                }
+            });
+        });
+    }]];
+
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
