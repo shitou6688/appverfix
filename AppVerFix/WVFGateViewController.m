@@ -328,9 +328,16 @@
             weakSelf.activateButton.enabled = YES;
             if (ok) {
                 [weakSelf setStatusText:msg isError:NO];
+
+                // 先自己关闭弹窗（无论外部 onFinish 有没有实现）
                 WVFGateFinishBlock finish = weakSelf.onFinish;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)),
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
+                    // ① 自己 dismiss（兜底）
+                    if (weakSelf.presentingViewController) {
+                        [weakSelf dismissViewControllerAnimated:YES completion:nil];
+                    }
+                    // ② 再通知外部
                     if (finish) finish();
                 });
             } else {

@@ -85,9 +85,19 @@ didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
 
     WVFGateViewController *vc = [[WVFGateViewController alloc] init];
     vc.initialMessage = message;
+
+    __weak typeof(self) weakSelf = self;
     vc.onFinish = ^{
-        // 激活成功：关闭弹窗即可
+        // 激活成功：关闭弹窗，进入主界面
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIViewController *g = weakSelf.gateVC;
+            if (!g) return;
+            weakSelf.gateVC = nil;
+            [g dismissViewControllerAnimated:YES completion:nil];
+            NSLog(@"[AppVerFix] 激活完成，已关闭弹窗");
+        });
     };
+
     vc.modalPresentationStyle = UIModalPresentationOverFullScreen;
     vc.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     self.gateVC = vc;
