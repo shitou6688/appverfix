@@ -1,0 +1,71 @@
+name: build-ipa
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: brew install xcodegen ldid
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build app (unsigned)
+        run: |
+          xcodebuild \
+            -project AppVerFix.xcodeproj \
+            -scheme AppVerFix \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Build root helper
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang \
+            -arch arm64 \
+            -mios-version-min=14.0 \
+            -isysroot "$SDK" \
+            -fobjc-arc \
+            -framework Foundation \
+            -o wvfixd_bin \
+            tool/wvfixd.m
+          file wvfixd_bin
+
+      - name: Package IPA
+        run: |
+          set -e
+          APP=$(find build -maxdepth 6 -name "AppVerFix.app" -type d | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+
+          rm -rf ipa_root && mkdir -p ipa_root/Payload
+          cp -R "$APP" ipa_root/Payload/
+
+          cp wvfixd_bin ipa_root/Payload/AppVerFix.app/wvfixd
+          chmod 755 ipa_root/Payload/AppVerFix.app/wvfixd
+          ldid -SAppVerFix/entitlements.plist ipa_root/Payload/AppVerFix.app/wvfixd
+
+          ldid -SAppVerFix/entitlements.plist ipa_root/Payload/AppVerFix.app/AppVerFix
+          echo "--- app entitlements ---"
+          ldid -e ipa_root/Payload/AppVerFix.app/AppVerFix
+
+          ( cd ipa_root && zip -qry ../AppVerFix.ipa Payload )
+          ls -la AppVerFix.ipa
+          unzip -l AppVerFix.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AppVerFix-ipa
+          path: AppVerFix.ipa
+          if-no-files-found: error

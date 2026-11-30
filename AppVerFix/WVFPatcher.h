@@ -1,0 +1,35 @@
+//
+//  WVFPatcher.h
+//  版本字段改写：Info.plist + 二进制等长替换
+//
+
+#import <Foundation/Foundation.h>
+
+@interface WVFPatcher : NSObject
+
+/// 备份 App 的 Info.plist 到沙盒工作目录，返回备份文件名
++ (NSString *)backupInfoPlist:(NSString *)appPath error:(NSString **)err;
+
+/// 改写 Info.plist 中的指定键（只改传入的键，其余不动）
+/// @param changes 键 -> 新值（NSString 或 NSNumber）
+/// @return 是否成功
++ (BOOL)applyInfoChanges:(NSDictionary<NSString *, id> *)changes
+                 toApp:(NSString *)appPath
+                 error:(NSString **)err;
+
+/// 在二进制里做等长字符串替换（例如 "8.0.65" -> "8.0.99"）
+/// 长度必须一致，否则跳过
++ (BOOL)replaceInBinary:(NSString *)appPath
+                 oldStr:(NSString *)oldStr
+                 newStr:(NSString *)newStr
+                  error:(NSString **)err;
+
+/// 列出备份
++ (NSArray<NSString *> *)backupList;
+
+/// 从备份还原
++ (BOOL)restoreBackup:(NSString *)backupName
+                toApp:(NSString *)appPath
+                error:(NSString **)err;
+
+@end
