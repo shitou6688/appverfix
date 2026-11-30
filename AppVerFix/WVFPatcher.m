@@ -102,9 +102,12 @@ static NSString *WVFBackupDir(void)
 
     posix_spawnattr_t attr;
     posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETEXEC);
 
-    // persona 动态解析（TrollStore 环境需要切到 0 号用户空间）
+    // 注意：绝对不能用 POSIX_SPAWN_SETEXEC —— 它会把当前 App 进程
+    // 直接替换成子进程，表现就是"点按钮立刻闪退到桌面"。
+    // 这里只设置 persona，让子进程以 root 身份运行。
+    uint16_t flags = 0;
+
     void *libSystem = dlopen("/usr/lib/libSystem.B.dylib", RTLD_LAZY);
     if (libSystem) {
         posix_spawnattr_persona_fn setPersona =
@@ -113,15 +116,13 @@ static NSString *WVFBackupDir(void)
             (posix_spawnattr_persona_fn)dlsym(libSystem, "posix_spawnattr_set_persona_uid_np");
         posix_spawnattr_persona_fn setGid =
             (posix_spawnattr_persona_fn)dlsym(libSystem, "posix_spawnattr_set_persona_gid_np");
-        if (setPersona) setPersona(&attr, 0);
-        if (setUid)     setUid(&attr, 0);
-        if (setGid)     setGid(&attr, 0);
-        if (setPersona || setUid || setGid) {
-            uint16_t f = 0;
-            posix_spawnattr_getflags(&attr, &f);
-            posix_spawnattr_setflags(&attr, f | POSIX_SPAWN_SETEXEC);
+        if (setPersona && setUid && setGid) {
+            setPersona(&attr, 0);
+            setUid(&attr, 0);
+            setGid(&attr, 0);
         }
     }
+    posix_spawnattr_setflags(&attr, flags);   // flags 保持 0，不要设 SETEXEC
 
     pid_t pid = 0;
     int rc = posix_spawn(&pid, cargv[0], NULL, &attr, cargv, environ);

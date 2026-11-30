@@ -73,20 +73,27 @@
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
 
-    CGFloat safeTop = 20;
-    CGFloat navH = 44;
-    if (@available(iOS 11.0, *)) {
-        safeTop = self.view.safeAreaInsets.top;
-        if (navH < 1) navH = self.navigationController.navigationBar.frame.size.height;
-    }
-    CGFloat top = safeTop + navH;
-    if (top < 64) top = 64;
+    // 用 safeAreaInsets 而不是自己算导航栏高度。
+    // viewDidLoad 时 safeAreaInsets 可能还是 0，所以延迟到布局稳定后再算。
+    CGFloat topInset = self.view.safeAreaInsets.top;
+    CGFloat botInset = self.view.safeAreaInsets.bottom;
+    if (topInset < 20) topInset = 20;
+    if (botInset < 8) botInset = 8;
+
+    // 导航栏 translucent=YES 时，内容区从 safeArea 顶部开始
+    CGFloat top = topInset;
 
     CGFloat pad = 12;
     CGFloat gap = 10;
-    CGFloat availH = h - top - 12;
+    CGFloat availH = h - top - botInset - 12;
     CGFloat boxH = (availH - gap * 2) / 3.0;
-    if (boxH < 150) boxH = 150;
+    if (boxH < 140) boxH = 140;
+    // 如果三框加起来超出可视区，压缩到刚好放下
+    CGFloat need = boxH * 3 + gap * 2;
+    if (need > availH) {
+        boxH = (availH - gap * 2) / 3.0;
+        if (boxH < 120) boxH = 120;
+    }
 
     // ---------- 上框 ----------
     self.topBox = [[UIView alloc] initWithFrame:CGRectMake(pad, top, w - pad * 2, boxH)];
