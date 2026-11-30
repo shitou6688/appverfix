@@ -16,4 +16,7 @@
 ///   4. iTunesArtwork
 + (UIImage *)iconForAppPath:(NSString *)appPath;
 
+/// 快速版：只用 plist 声明 + 目录 png，不碰 Assets.car（可任意线程）
++ (UIImage *)quickIconForAppPath:(NSString *)appPath;
+
 @end

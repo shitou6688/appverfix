@@ -86,10 +86,11 @@
         }
     }
 
-    // 加载真实图标
+    // 这里只加载「目录里能直接找到的 png」图标（可在后台线程安全执行）。
+    // Assets.car 那一步依赖 CUICatalog 私有 API，必须在主线程，交给界面层按需加载。
     for (WVFAppInfo *a in result) {
         @autoreleasepool {
-            a.icon = [WVFIconLoader iconForAppPath:a.bundlePath];
+            a.icon = [WVFIconLoader quickIconForAppPath:a.bundlePath];
         }
     }
 

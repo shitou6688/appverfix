@@ -130,65 +130,160 @@
     for (NSString *p in fw) dlopen(p.fileSystemRepresentation, RTLD_LAZY);
 
     Class catalogCls = NSClassFromString(@"CUICatalog");
-    Class themeCls = NSClassFromString(@"CUIImage");
-    (void)themeCls;
     if (!catalogCls) return nil;
 
+    // 安全调用：用 NSInvocation 而不是强转的 objc_msgSend。
+    // 强转签名一旦不匹配（参数个数/类型），会直接 SIGSEGV，@try 拦不住。
+    id catalog = nil;
     @try {
-        id catalog = ((id (*)(id, SEL, id))objc_msgSend)(
-            [catalogCls alloc],
-            NSSelectorFromString(@"initWithURL:error:"),
-            [NSURL fileURLWithPath:carPath]);
-
-        if (!catalog) return nil;
-
-        // 常见图标名（不同 App 用的不一样）
-        NSArray *names = @[
-            @"AppIcon", @"AppIcon60x60", @"AppIcon76x76",
-            @"AppIconMarketing", @"AppIcon-iOS", @"Icon",
-        ];
-
-        for (NSString *n in names) {
-            // imageWithName:scaleFactor:deviceIdiom:
-            SEL sel = NSSelectorFromString(@"imageWithName:scaleFactor:deviceIdiom:");
-            if (![catalog respondsToSelector:sel]) continue;
-
-            id img = ((id (*)(id, SEL, id, double, id))objc_msgSend)(
-                catalog, sel, n, 3.0, @"phone");
-            if (img) {
-                // CUICatalog 返回的是 CUIImage，需要转 CGImage
-                SEL cgSel = NSSelectorFromString(@"CGImage");
-                if ([img respondsToSelector:cgSel]) {
-                    CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(img, cgSel);
-                    if (cg) {
-                        UIImage *out = [UIImage imageWithCGImage:cg
-                                                          scale:3.0
-                                                    orientation:UIImageOrientationUp];
-                        if (out) return out;
-                    }
+        SEL initSel = NSSelectorFromString(@"initWithURL:error:");
+        if ([catalogCls instancesRespondToSelector:initSel]) {
+            NSMethodSignature *sig = [catalogCls instanceMethodSignatureForSelector:initSel];
+            if (sig && sig.numberOfArguments == 4) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+                id obj = [catalogCls alloc];
+                NSURL *url = [NSURL fileURLWithPath:carPath];
+                id errOut = nil;
+                [inv setTarget:obj];
+                [inv setSelector:initSel];
+                [inv setArgument:&url atIndex:2];
+                [inv setArgument:&errOut atIndex:3];
+                [inv invoke];
+                [inv getReturnValue:&catalog];
+                if (catalog == obj) {
+                    // 正常返回 self
+                } else if (catalog) {
+                    // 有的实现返回新对象
+                } else {
+                    catalog = nil;
                 }
             }
         }
     } @catch (NSException *e) {
-        NSLog(@"[WVF] Assets.car 提取异常: %@", e.reason);
+        NSLog(@"[WVF] CUICatalog init 异常: %@", e.reason);
+        catalog = nil;
+    }
+    if (!catalog) return nil;
+
+    NSArray *names = @[
+        @"AppIcon", @"AppIcon60x60", @"AppIcon76x76",
+        @"AppIconMarketing", @"AppIcon-iOS", @"Icon",
+    ];
+
+    SEL imgSel = NSSelectorFromString(@"imageWithName:scaleFactor:deviceIdiom:");
+    if (![catalog respondsToSelector:imgSel]) return nil;
+
+    NSMethodSignature *imgSig = [catalog methodSignatureForSelector:imgSel];
+    if (!imgSig || imgSig.numberOfArguments != 5) return nil;
+
+    for (NSString *n in names) {
+        UIImage *out = nil;
+        @try {
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:imgSig];
+            NSString *name = n;
+            double scale = 3.0;
+            NSString *idiom = @"phone";
+            id ret = nil;
+
+            [inv setTarget:catalog];
+            [inv setSelector:imgSel];
+            [inv setArgument:&name atIndex:2];
+            [inv setArgument:&scale atIndex:3];
+            [inv setArgument:&idiom atIndex:4];
+            [inv invoke];
+            [inv getReturnValue:&ret];
+
+            if (!ret) continue;
+
+            // ret 可能是 CUIImage，也可能直接是 UIImage
+            if ([ret isKindOfClass:[UIImage class]]) {
+                out = (UIImage *)ret;
+            } else {
+                SEL cgSel = NSSelectorFromString(@"CGImage");
+                if ([ret respondsToSelector:cgSel]) {
+                    NSMethodSignature *cgSig = [ret methodSignatureForSelector:cgSel];
+                    if (cgSig && cgSig.numberOfArguments == 2) {
+                        NSInvocation *cgInv = [NSInvocation invocationWithMethodSignature:cgSig];
+                        CGImageRef cg = NULL;
+                        [cgInv setTarget:ret];
+                        [cgInv setSelector:cgSel];
+                        [cgInv invoke];
+                        [cgInv getReturnValue:&cg];
+                        if (cg) {
+                            out = [UIImage imageWithCGImage:cg
+                                                      scale:3.0
+                                                orientation:UIImageOrientationUp];
+                        }
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+            NSLog(@"[WVF] 提取图标 %@ 异常: %@", n, e.reason);
+            out = nil;
+        }
+        if (out) return out;
     }
     return nil;
 }
 
 #pragma mark - 入口
 
+/// 快速版：只读 Info.plist 声明 + 目录 png，不碰 Assets.car
+/// 可在任意线程安全调用
++ (UIImage *)quickIconForAppPath:(NSString *)appPath
+{
+    @try {
+        if (!appPath.length) return nil;
+
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+                              [appPath stringByAppendingPathComponent:@"Info.plist"]];
+        if (![info isKindOfClass:[NSDictionary class]]) info = @{};
+
+        UIImage *img = nil;
+
+        NSString *name = [self declaredIconName:info];
+        if (name.length) {
+            img = [self imageFromName:name inDir:appPath];
+        }
+        if (!img) {
+            img = [self largestPNGInDir:appPath];
+        }
+        if (!img) return nil;
+
+        return [self normalize:img to:CGSizeMake(60, 60)];
+    } @catch (NSException *e) {
+        NSLog(@"[WVF] quickIcon 异常: %@", e.reason);
+        return nil;
+    }
+}
+
 + (UIImage *)iconForAppPath:(NSString *)appPath
+{
+    @try {
+        return [self safeIconForAppPath:appPath];
+    } @catch (NSException *e) {
+        NSLog(@"[WVF] iconForAppPath 异常（已忽略）: %@ (%@)", appPath.lastPathComponent, e.reason);
+        return nil;
+    }
+}
+
++ (UIImage *)safeIconForAppPath:(NSString *)appPath
 {
     if (!appPath.length) return nil;
 
-    // 缓存：同名 App 只查一次
+    // 缓存：同名 App 只查一次（包括"确认没有图标"的结果，避免反复重试）
     static NSMutableDictionary *cache;
+    static NSMutableSet *noIcon;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    dispatch_once(&once, ^{
+        cache = [NSMutableDictionary dictionary];
+        noIcon = [NSMutableSet set];
+    });
 
     NSString *key = [appPath lastPathComponent];
     UIImage *hit = cache[key];
     if (hit) return hit;
+    if ([noIcon containsObject:key]) return nil;
 
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
                           [appPath stringByAppendingPathComponent:@"Info.plist"]];
@@ -197,25 +292,35 @@
     UIImage *img = nil;
 
     // ① plist 里声明的名字
-    NSString *name = [self declaredIconName:info];
-    if (name.length) {
-        img = [self imageFromName:name inDir:appPath];
+    @try {
+        NSString *name = [self declaredIconName:info];
+        if (name.length) {
+            img = [self imageFromName:name inDir:appPath];
+        }
+    } @catch (NSException *e) {
+        NSLog(@"[WVF] 图标①异常: %@", e.reason);
     }
 
     // ② 目录里最大的 AppIcon*.png
     if (!img) {
-        img = [self largestPNGInDir:appPath];
+        @try {
+            img = [self largestPNGInDir:appPath];
+        } @catch (NSException *e) {
+            NSLog(@"[WVF] 图标②异常: %@", e.reason);
+        }
     }
 
-    // ③ Assets.car
-    if (!img) {
-        img = [self imageFromAssetsCar:appPath];
-    }
+    // ③ Assets.car —— 当前版本默认关闭。
+    // 原因：CUICatalog 是私有 API，不同 iOS 版本签名不同，
+    // 参数不匹配会直接 SIGSEGV（@try 拦不住），导致 App 启动闪退。
+    // 若将来要启用，必须先确认目标系统版本的方法签名。
+    // if (!img && [NSThread isMainThread]) { img = [self imageFromAssetsCar:appPath]; }
 
-    // ④ 统一缩放到 60x60，圆角交给 cell 处理
     if (img) {
         img = [self normalize:img to:CGSizeMake(60, 60)];
-        cache[key] = img;
+        if (img) cache[key] = img;
+    } else {
+        [noIcon addObject:key];
     }
     return img;
 }
