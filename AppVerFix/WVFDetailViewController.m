@@ -213,8 +213,9 @@
 
     self.restoreBtn = [self makeButton:@"还原版本" color:CLR_GRAY action:@selector(onRestore)];
     self.restoreBtn.frame = CGRectMake(14 + (bwid + 8) * 2, y, bwid, bh);
-    self.restoreBtn.enabled = NO;
-    self.restoreBtn.alpha = 0.5;
+    // 保持可点：没备份时点击会给出明确提示，而不是毫无反应
+    self.restoreBtn.enabled = YES;
+    self.restoreBtn.alpha = 1.0;
     [self.topBox addSubview:self.restoreBtn];
     y += bh + 10;
 
@@ -302,7 +303,28 @@
             [self applyAnalysis:a];
         });
 
-        // 自动备份
+        // ① 先找历史备份（重新进入时可以直接还原，不必重新改一次）
+        NSString *existing = [WVFPatcher latestBackupForApp:path];
+        BOOL sameAsBackup = [WVFPatcher appInfoMatchesBackup:existing forApp:path];
+
+        if (existing.length) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.backupName = existing;
+                [self log:[NSString stringWithFormat:@"[i] 找到历史备份：%@", existing]];
+                if (sameAsBackup) {
+                    [self log:@"[i] 当前版本与备份一致（未改动）"];
+                } else {
+                    [self log:@"[i] 当前版本已被改过，可以点「还原版本」恢复"];
+                }
+                [self setResult:sameAsBackup
+                                ? @"已加载历史备份"
+                                : @"当前已改过，可点「还原版本」"
+                        color:CLR_SUB];
+            });
+            return;
+        }
+
+        // ② 没有历史备份 → 新建一个
         NSString *err = nil;
         NSString *name = [WVFPatcher backupInfoPlist:path error:&err];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -513,8 +535,25 @@
 
 - (void)onRestore
 {
+    // 兜底：如果内存里没记，再去磁盘找一次
     if (!self.backupName) {
-        [self setResult:@"没有可用备份" color:CLR_RED];
+        NSString *found = [WVFPatcher latestBackupForApp:self.appInfo.bundlePath];
+        if (found.length) {
+            self.backupName = found;
+            [self log:[NSString stringWithFormat:@"[i] 从磁盘找到备份：%@", found]];
+        }
+    }
+
+    if (!self.backupName) {
+        [self setResult:@"没有找到备份文件" color:CLR_RED];
+        [self log:@"[!] 备份目录 /var/mobile/Documents/AppVerFix/backup 里没有这个应用的备份"];
+        UIAlertController *tip = [UIAlertController
+            alertControllerWithTitle:@"没有备份"
+                             message:@"这个应用还没有备份过。\n\n先点「改写版本」会自动备份，然后再来还原；或者备份目录被清理了。"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [tip addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                                style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:tip animated:YES completion:nil];
         return;
     }
 

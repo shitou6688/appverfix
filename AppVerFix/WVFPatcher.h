@@ -27,6 +27,12 @@
 /// 诊断：描述文件属主 / 权限 / 可写性
 + (NSString *)describePath:(NSString *)path;
 
+/// 查指定 App 的最新备份
++ (NSString *)latestBackupForApp:(NSString *)appPath;
+
+/// 当前 Info.plist 是否与备份一致（用于判断是否需要还原）
++ (BOOL)appInfoMatchesBackup:(NSString *)backupName forApp:(NSString *)appPath;
+
 /// 列出备份
 + (NSArray<NSString *> *)backupList;
 

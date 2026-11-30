@@ -245,6 +245,31 @@ static NSString *WVFBackupDir(void)
     return name;
 }
 
+/// 查指定 App 的最新备份（重新进入 App 时用来恢复"可还原"状态）
++ (NSString *)latestBackupForApp:(NSString *)appPath
+{
+    NSString *base = [[appPath lastPathComponent] stringByDeletingPathExtension];   // Aweme
+    NSArray *all = [self backupList];
+    NSString *found = nil;
+    for (NSString *name in all) {
+        if (![name hasPrefix:base]) continue;
+        if (!found || [name compare:found] == NSOrderedDescending) found = name;
+    }
+    return found;
+}
+
+/// 判断当前 Info.plist 是否还是备份时的内容（用来决定"是否需要还原"）
++ (BOOL)appInfoMatchesBackup:(NSString *)backupName forApp:(NSString *)appPath
+{
+    if (!backupName.length) return YES;
+    NSString *bk = [WVFBackupDir() stringByAppendingPathComponent:backupName];
+    NSData *bak = [NSData dataWithContentsOfFile:bk];
+    NSData *cur = [NSData dataWithContentsOfFile:
+                   [appPath stringByAppendingPathComponent:@"Info.plist"]];
+    if (!bak || !cur) return YES;
+    return [bak isEqualToData:cur];
+}
+
 + (NSArray<NSString *> *)backupList
 {
     NSArray *a = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:WVFBackupDir() error:NULL];
