@@ -11,6 +11,7 @@ typedef void (^WVFGateFinishBlock)(void);
 
 @property (nonatomic, copy) NSString *initialMessage;
 @property (nonatomic, copy) WVFGateFinishBlock onFinish;   // 激活成功后回调
+@property (nonatomic, copy) void (^onUnbind)(void);          // 点“解绑本机”时回调
 
 - (void)setStatusText:(NSString *)text isError:(BOOL)isError;
 

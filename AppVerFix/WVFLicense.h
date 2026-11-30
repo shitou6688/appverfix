@@ -30,6 +30,9 @@
 
 - (void)resetActivation;
 
+/// 解绑本机（服务端 kmunmachine），成功后清本地授权
+- (void)unbindWithCompletion:(void (^)(BOOL ok, NSString *msg))completion;
+
 - (NSDictionary *)daemonFetch:(NSString *)urlStr;
 
 - (void)diagnoseWithCompletion:(void (^)(NSString *text))completion;

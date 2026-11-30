@@ -607,6 +607,26 @@ typedef CFTypeRef (*MGCopyAnswerFn)(CFStringRef);
     }];
 }
 
+/// 解绑本机（服务端 kmunmachine），成功后清本地授权
+- (void)unbindWithCompletion:(void (^)(BOOL ok, NSString *msg))completion
+{
+    NSString *k = [self activeKey];
+    if (!k.length) {
+        if (completion) completion(NO, @"当前没有激活的卡密");
+        return;
+    }
+
+    [self callKami:k action:@"kmunmachine" completion:^(NSInteger code, NSDictionary *msg,
+                                                       long long vip, NSString *err) {
+        if (code == 200) {
+            [self clear];
+            if (completion) completion(YES, @"已解绑本机，可换设备使用");
+            return;
+        }
+        if (completion) completion(NO, err ?: @"解绑失败");
+    }];
+}
+
 - (void)refreshWithCompletion:(void (^)(BOOL, NSString *))completion {
     NSString *k = [self activeKey];
     if (!k.length) { completion(NO, @"未激活"); return; }

@@ -194,15 +194,34 @@
     [card addSubview:self.statusLabel];
     y += statusH + 6;
 
-    // ---- 底部提示 ----
+    // ---- 底部提示（可点击「解绑本机」）----
     UILabel *foot = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, inner, footH)];
-    foot.text = @"可直接「粘贴卡密」，或用上方键盘输入";
     foot.textAlignment = NSTextAlignmentCenter;
     foot.font = [UIFont systemFontOfSize:10.5];
-    foot.textColor = G_CLR_SUB;
     foot.adjustsFontSizeToFitWidth = YES;
     foot.minimumScaleFactor = 0.8;
+    foot.userInteractionEnabled = YES;
+
+    NSString *footText = @"可直接「粘贴卡密」，或用上方键盘输入 · 解绑本机";
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:footText];
+    [attr addAttribute:NSForegroundColorAttributeName value:G_CLR_SUB
+                 range:NSMakeRange(0, footText.length)];
+
+    NSRange unbindRange = [footText rangeOfString:@"解绑本机"];
+    if (unbindRange.location != NSNotFound) {
+        [attr addAttribute:NSForegroundColorAttributeName
+                     value:[UIColor colorWithRed:0.20 green:0.55 blue:0.90 alpha:1.0]
+                     range:unbindRange];
+        [attr addAttribute:NSFontAttributeName
+                     value:[UIFont boldSystemFontOfSize:10.5]
+                     range:unbindRange];
+    }
+    foot.attributedText = attr;
     [card addSubview:foot];
+
+    UITapGestureRecognizer *footTap =
+        [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onTapUnbindHint:)];
+    [foot addGestureRecognizer:footTap];
 
     // 点击空白收起（无键盘时仅作视觉反馈）
     UITapGestureRecognizer *tap =
@@ -345,6 +364,66 @@
             }
         });
     }];
+}
+
+
+#pragma mark - 解绑本机
+
+- (void)onTapUnbindHint:(UITapGestureRecognizer *)g
+{
+    // 只有点到「解绑本机」这几个字才算
+    UILabel *lb = (UILabel *)g.view;
+    if (![lb isKindOfClass:[UILabel class]]) return;
+
+    CGPoint pt = [g locationInView:lb];
+    CGSize size = lb.bounds.size;
+    NSString *text = lb.attributedText.string;
+    NSRange r = [text rangeOfString:@"解绑本机"];
+
+    // 粗略判断点击区域在文字尾部
+    CGFloat startXRatio = (r.location == NSNotFound) ? 0.6
+        : (CGFloat)r.location / MAX(1, text.length);
+    if (pt.x / MAX(1, size.width) < startXRatio - 0.05) {
+        [self setStatusText:@"点右下角「解绑本机」可解除绑定" isError:NO];
+        return;
+    }
+
+    NSString *key = [[WVFLicense shared] activeKey];
+    if (!key.length) {
+        [self setStatusText:@"当前没有激活的卡密，无需解绑" isError:NO];
+        return;
+    }
+
+    UIAlertController *ac = [UIAlertController
+        alertControllerWithTitle:@"解绑本机"
+                         message:[NSString stringWithFormat:
+                                  @"解除卡密 %@ 与本机的绑定？\n解绑后需要重新输入卡密才能使用。",
+                                  key]
+                  preferredStyle:UIAlertControllerStyleAlert];
+
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"确定解绑"
+                                           style:UIAlertActionStyleDestructive
+                                         handler:^(UIAlertAction *a) {
+        [weakSelf setStatusText:@"正在解绑…" isError:NO];
+
+        [[WVFLicense shared] unbindWithCompletion:^(BOOL ok, NSString *msg) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (ok) {
+                    [weakSelf setStatusText:@"✓ 已解绑，请重新输入卡密" isError:NO];
+                    // 清空输入
+                    [weakSelf.input setString:@""];
+                    [weakSelf refreshKeyLabel];
+                    if (weakSelf.onUnbind) weakSelf.onUnbind();
+                } else {
+                    [weakSelf setStatusText:msg ?: @"解绑失败" isError:YES];
+                }
+            });
+        }];
+    }]];
+
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 @end
